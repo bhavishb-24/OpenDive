@@ -664,6 +664,8 @@ class Settings(QWidget):
         self.mic.state.connect(lambda t, ok: note.setText("" if ok else t))
         return [card(row("Microphone", "", mic), row("Level", "Say something, the bar should move.", bar)), note,
                 card(row("Voice", "Used when replies are spoken.", self._combo("voice", [(v, v.capitalize()) for v in VOICES])),
+                     row("Connection", "Choose Backup if connecting fails, for example on a VPN or office network.",
+                         self._combo("live_transport", [("auto", "Automatic"), ("websocket", "Backup")])),
                      row("Short acknowledgements", "A quick “on it” before longer tasks.", self._check("acknowledge_delegations")))]
 
     def _speed(self) -> list[QWidget]:
@@ -715,7 +717,7 @@ class Settings(QWidget):
                 out.setPlainText(str(r))
             in_background(self.bridge, work, done)
         go = button("Run check", check)
-        return [card(row("Something not working?", "Checks the screen, mouse, microphone, shortcuts and your key.", go),
+        return [card(row("Something not working?", "Checks the screen, mouse, microphone, shortcuts, your key and the connection.", go),
                      row("First-run setup", "", button("Run again", self.run_setup)),
                      row("Settings file", self.store.display_path,
                          button("Open", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.path))))),

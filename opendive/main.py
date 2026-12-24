@@ -146,7 +146,7 @@ class Backend:
     async def _start_session(self):
         if self.session is not None:
             return
-        from .live import LiveSession, TextSession
+        from .live import LiveSession, TextSession, friendly_error
 
         self.engine.calibration = self._load_cal()
         if self.text_only:
@@ -166,17 +166,25 @@ class Backend:
                 self.session = LiveSession(self.cfg, self.engine, self.capture, self.ui, sdk_client=self.client,
                                            speaker=self.speaker, runner=self.runner)
         self.session.on_command = self.handle_command
+        s = self.session
+        s.on_lost = lambda why: asyncio.ensure_future(self._session_lost(s, why))
         try:
             await self.session.connect()
         except Exception as e:
             log.exception("could not start session")
-            self.ui.toast(f"Could not connect: {str(e)[:120]}")
+            self.ui.toast(friendly_error(e))
             self.ui.set_status(bus.PAUSED)
             s, self.session = self.session, None
             try:
                 await s.close()
             except Exception:
                 pass
+
+    async def _session_lost(self, s, why: str):
+        """The session ended by itself (connection lost, idle): show it, instead of an orb that seems to listen."""
+        if self.session is s:
+            await self._end_session()
+            self.ui.toast(why)
 
     def end_session(self):
         return self.call(self._end_session())
@@ -719,6 +727,9 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
                     check(f"model access: {m}", True)
                 except Exception as e:
                     check(f"model access: {m}", False, str(e)[:120])
+            from .livews import check_connection
+
+            check_connection(cfg, check, info)
         except Exception as e:
             check("OpenAI API reachable", False, str(e)[:120])
     for m in cfg.models:

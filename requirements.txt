@@ -8,6 +8,7 @@ mss>=9
 python-xlib>=0.33; sys_platform == "linux"
 sounddevice>=0.4
 httpx>=0.27
+websockets>=13        # backup voice connection when the network blocks WebRTC
 tomli>=2.0; python_version < "3.11"
 # ---- Windows only (install.ps1)
 skia-python>=87.6; sys_platform == "win32"

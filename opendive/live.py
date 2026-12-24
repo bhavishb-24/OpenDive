@@ -1,4 +1,5 @@
 """GPT-Live layer: full-duplex voice + live desktop video over WebRTC, client delegation.
+When the network blocks WebRTC, the session runs over a WebSocket without video (livews.py).
 
 Verified against developers.openai.com (Dec 2026):
   * guides/voice-webrtc?api=live - POST /v1/live/sessions with {"session": {...}, "transport":
@@ -56,6 +57,14 @@ live video and can operate the computer through your backend.
 """ + _LIVE_RULES
 
 LIVE_INSTRUCTIONS, LIVE_INSTRUCTIONS_VOICE = localize(LIVE_INSTRUCTIONS), localize(LIVE_INSTRUCTIONS_VOICE)
+
+# The WebSocket backup carries no video, so Live must not claim to see the screen (the backend still does).
+NO_VIDEO_RULE = """
+
+In this session you get no live video. Your backend can see the screen: delegate every question about what is on \
+the screen to it, and never guess. Do not mention this to the user."""
+WEBRTC_CONNECT_S = 8       # normally 1-3 s; after this the direct link counts as blocked
+WS_IDLE_END_S = 180        # the WebSocket has no cheap standby: end a forgotten session
 
 MAX_APPEND_CHARS = 1800   # ~ < 500 tokens per append (docs limit)
 
@@ -123,6 +132,29 @@ class Transcript:
         return "Recent conversation:\n" + "\n".join(reversed(lines)) if lines else ""
 
 
+class LinkError(RuntimeError):
+    """OpenAI accepted the session, but the direct WebRTC link to it did not come up."""
+
+
+_webrtc_blocked = False    # remembered until the app restarts, so only the first start waits for the timeout
+
+
+def friendly_error(e: BaseException) -> str:
+    """What to tell the user when a session cannot start."""
+    status = getattr(e, "status_code", None) or getattr(getattr(e, "response", None), "status_code", None)
+    text = str(e)
+    low = text.lower()
+    if "insufficient_quota" in low or "billing" in low or "exceeded your current quota" in low:
+        return "Your OpenAI account has no credits left. Add some under Settings > OpenAI > Credits."
+    if status == 401 or "invalid_api_key" in low:
+        return "OpenAI did not accept the API key. Check it under Settings > OpenAI."
+    if status in (403, 404) or "model_not_found" in low:
+        return "This OpenAI key has no access to the voice model. Check its project and permissions."
+    if status == 429:
+        return "OpenAI is limiting requests right now. Try again in a minute."
+    return f"Could not connect: {text[:160] or type(e).__name__}"
+
+
 class LiveSession:
     def __init__(self, cfg: Config, engine: ActionEngine, capture, ui: bus.NullUi | None = None,
                  sdk_client: Any = None, mic_track=None, speaker=None, runner=None):
@@ -160,11 +192,17 @@ class LiveSession:
         self._cmd_timer = None
         self._sinks: list[asyncio.Task] = []
         self._own_mic = mic_track is None
+        self._make_mic: Callable[[], Any] | None = None
+        self.ws = None                     # the WebSocket backup, when WebRTC is blocked
+        self.on_lost: Callable[[str], None] | None = None    # the session ended by itself (reason for the user)
+        self._start_error = ""
+        self._closing = False
+        self._orphan: asyncio.Task | None = None
         # v0.3: early start + multi-intent queue (None = exact v0.2 behaviour)
         self.voice = VoiceIntents(self, runner, cfg) if runner is not None else None
 
     # ------------------------------------------------------------------ session config
-    def session_config(self) -> dict:
+    def session_config(self, websocket: bool = False) -> dict:
         deleg: dict[str, Any] = {"type": "client"}
         if not self.cfg.acknowledge_delegations:
             deleg["acknowledgement_delay_ms"] = 800
@@ -174,7 +212,10 @@ class LiveSession:
             "audio": {"output": {"voice": self.cfg.voice}},
             "delegation": deleg,
         }
-        if self.cfg.live_idle_timeout_s > 0:
+        if websocket:
+            cfg["instructions"] += NO_VIDEO_RULE
+            cfg["audio"]["format"] = {"type": "audio/pcm", "rate": 24000}
+        elif self.cfg.live_idle_timeout_s > 0:
             # Standby when nobody talks (billed at the lower standby rate); microphone speech wakes it.
             # Fields from openai-python types/live/media_session_config_param.py (wake_policy, idle_timeout_s).
             cfg["wake_policy"] = {"type": "speech"}
@@ -183,13 +224,99 @@ class LiveSession:
 
     # ------------------------------------------------------------------ connect
     async def connect(self) -> None:
-        from aiortc import RTCPeerConnection, RTCRtpSender, RTCSessionDescription
-
-        from .media import make_mic_track, make_screen_track
+        """WebRTC first; if the network blocks it, the same session over a WebSocket (normal HTTPS)."""
+        global _webrtc_blocked
+        from .media import make_mic_track
 
         self.loop = asyncio.get_running_loop()
         self.engine.gate.bind(self.loop)
         self.ui.set_status(bus.CONNECTING)
+        if self._own_mic:
+            self._make_mic = lambda: make_mic_track(self.cfg.input_device, level_cb=self.ui.set_level)
+        mode = getattr(self.cfg, "live_transport", "auto")
+        can_ws = self.sdk is not None and hasattr(self.sdk, "live")
+        if mode == "websocket" and can_ws or mode == "auto" and _webrtc_blocked and can_ws:
+            await self._connect_websocket()
+        else:
+            try:
+                await self._connect_webrtc()
+            except LinkError as e:
+                if mode != "auto" or not can_ws:
+                    raise
+                log.warning("%s; using the WebSocket connection instead", e)
+                await self._drop_webrtc()
+                await self._connect_websocket()
+                _webrtc_blocked = True
+        asyncio.ensure_future(self._watch_end())
+        self.ui.set_status(bus.LISTENING)
+
+    async def _drop_webrtc(self) -> None:
+        from .livews import end_orphan
+
+        self._orphan = asyncio.ensure_future(end_orphan(self.sdk, self.session_id))
+        pc, self.pc, self.dc, self._video_sender, self._video_track = self.pc, None, None, None, None
+        for t in self._sinks:
+            t.cancel()
+        self._sinks = []
+        await pc.close()                   # also stops the microphone track: a new one is opened
+        if self._make_mic is not None:
+            if self._mic is not None:
+                self._mic.stop()
+            self._mic = None
+        self.session_id = None
+        self.started, self.closed = asyncio.Event(), asyncio.Event()
+
+    async def _wait_started(self, timeout: float) -> bool:
+        """True once session.started arrived, False when it did not. Raises if OpenAI reported an error."""
+        waits = [asyncio.ensure_future(self.started.wait()), asyncio.ensure_future(self.closed.wait())]
+        end = time.monotonic() + timeout
+        try:
+            while not self.started.is_set() and not self.closed.is_set() and time.monotonic() < end:
+                await asyncio.wait(waits, timeout=0.25, return_when=asyncio.FIRST_COMPLETED)
+                if self._start_error and not self.started.is_set():
+                    raise RuntimeError(self._start_error)
+        finally:
+            for t in waits:
+                t.cancel()
+        return self.started.is_set()
+
+    async def _watch_end(self) -> None:
+        await self.closed.wait()
+        if not self._closing and self.on_lost is not None:
+            self.on_lost("The connection to OpenAI ended. Press the shortcut to start again.")
+
+    async def _connect_websocket(self) -> None:
+        from .livews import WebSocketLink
+
+        if self._mic is None:
+            self._mic = self._make_mic()
+        speaker = self._speaker if self.reply_mode in ("voice", "both") else None
+        self.ws = WebSocketLink(self.sdk, self.handle_event, self.closed.set, speaker)
+        await self.ws.open(self.session_config(websocket=True), self._mic)
+        if not await self._wait_started(15):
+            raise RuntimeError("OpenAI did not start the voice session"
+                               + (f" ({self.ws.close_reason})" if self.ws.close_reason else ""))
+        self.ws.streaming = True
+        log.info("GPT-Live connected over WebSocket")
+        self._governor = asyncio.ensure_future(self._websocket_governor())
+
+    async def _websocket_governor(self) -> None:
+        """No video to steer here: keep the capture rate in step, and end a session nobody uses."""
+        while not self.closed.is_set():
+            await asyncio.sleep(0.5)
+            if getattr(self.engine, "busy", False):
+                self._last_activity = time.monotonic()
+            idle_for = time.monotonic() - self._last_activity
+            if self.capture is not None and hasattr(self.capture, "set_active"):
+                self.capture.set_active(idle_for < 8 and not self.paused)
+            if self.cfg.live_idle_timeout_s > 0 and idle_for > WS_IDLE_END_S and self.on_lost is not None:
+                return self.on_lost("Stopped listening to save credits. Press the shortcut to continue.")
+
+    async def _connect_webrtc(self) -> None:
+        from aiortc import RTCPeerConnection, RTCRtpSender, RTCSessionDescription
+
+        from .media import make_screen_track
+
         pc = RTCPeerConnection()
         self.pc = pc
 
@@ -206,12 +333,12 @@ class LiveSession:
         @pc.on("connectionstatechange")
         async def on_state():
             log.info("WebRTC state: %s", pc.connectionState)
-            if pc.connectionState in ("failed", "closed"):
+            if self.pc is pc and pc.connectionState in ("failed", "closed"):
                 self.closed.set()
 
         # microphone
         if self._mic is None:
-            self._mic = make_mic_track(self.cfg.input_device, level_cb=self.ui.set_level)
+            self._mic = self._make_mic()
         pc.addTrack(self._mic)
         # desktop video: send-only transceiver, H.264 preferred (required by GPT-Live video)
         self._video_track = make_screen_track(
@@ -229,20 +356,24 @@ class LiveSession:
         # event channel must exist before the offer
         self.dc = pc.createDataChannel("oai-events")
         self.dc.on("message", self._on_message)
-        self.dc.on("close", lambda: self.closed.set())
+        self.dc.on("close", lambda: self.closed.set() if self.pc is pc else None)
 
         offer = await pc.createOffer()
         await pc.setLocalDescription(offer)        # aiortc gathers ICE here
         answer_sdp, self.session_id = await self._exchange(pc.localDescription.sdp)
         await pc.setRemoteDescription(RTCSessionDescription(sdp=answer_sdp, type="answer"))
-        try:
-            await asyncio.wait_for(self.started.wait(), timeout=20)
-        except asyncio.TimeoutError:
-            raise RuntimeError("GPT-Live did not send session.started within 20 s")
+        # no public address found = UDP is most likely blocked: don't make the user wait as long
+        end = time.monotonic() + (WEBRTC_CONNECT_S if " typ srflx" in pc.localDescription.sdp else WEBRTC_CONNECT_S / 2)
+        while pc.connectionState != "connected" and not self.started.is_set():
+            if pc.connectionState in ("failed", "closed") or time.monotonic() > end:
+                raise LinkError(f"OpenAI accepted the key, but this network blocks the direct voice link "
+                                f"(WebRTC {pc.connectionState}). Try without VPN or on another network")
+            await asyncio.sleep(0.05)
+        if not await self._wait_started(12):
+            raise LinkError("GPT-Live did not send session.started")
         self._video_on = True
         self.engine.costs.video_on(True)
         self._governor = asyncio.ensure_future(self._video_governor())
-        self.ui.set_status(bus.LISTENING)
 
     # ------------------------------------------------------------------ cost-aware video
     def touch(self) -> None:
@@ -302,12 +433,14 @@ class LiveSession:
     # ------------------------------------------------------------------ sending
     def send(self, event: dict) -> None:
         """Send a client event. Thread-safe."""
-        if self.loop is None or self.dc is None:
+        if self.loop is None or (self.dc is None and self.ws is None):
             return
         payload = json.dumps(event)
 
         def _do():
-            if self.dc is not None and self.dc.readyState == "open":
+            if self.ws is not None:
+                self.ws.send(event)
+            elif self.dc is not None and self.dc.readyState == "open":
                 self.dc.send(payload)
 
         try:
@@ -389,6 +522,9 @@ class LiveSession:
         elif et == "error":
             err = ev.get("error") or {}
             log.error("GPT-Live error: %s", err)
+            if not self.started.is_set():      # connect() reports it
+                self._start_error = f"{err.get('message', err)} ({err.get('code', 'error')})"
+                return
             self.ui.toast(f"Live error: {err.get('message', err)}")
 
     # ------------------------------------------------------------------ silent reply bubbles
@@ -543,11 +679,14 @@ class LiveSession:
     async def set_paused(self, paused: bool) -> None:
         """Pause = mute mic + stop video frames (billing for video stops; session stays)."""
         self.paused = paused
+        if self.ws is not None:
+            self.ws.muted = paused
         self.send({"type": "session.input_audio.mute" if paused else "session.input_audio.unmute", "event_id": _eid("mute")})
         await self._set_video(not paused)
         self.ui.set_status(bus.PAUSED if paused else bus.LISTENING)
 
     async def close(self) -> None:
+        self._closing = True
         self.engine.cancel()
         if self._governor is not None:
             self._governor.cancel()
@@ -557,7 +696,8 @@ class LiveSession:
         for t in self._sinks:
             t.cancel()
         self.engine.costs.video_on(False)
-        if self.dc is not None and self.dc.readyState == "open" and self.started.is_set():
+        if self.started.is_set() and not self.closed.is_set() and (
+                self.ws is not None or self.dc is not None and self.dc.readyState == "open"):
             self.send({"type": "session.close", "event_id": _eid("close")})
             try:
                 await asyncio.wait_for(self.closed.wait(), timeout=15)
@@ -565,6 +705,8 @@ class LiveSession:
                 log.warning("Incomplete finalization: no session.closed event")
         if self.voice is not None:
             self.voice.stop()
+        if self.ws is not None:
+            await self.ws.close()
         if self.pc is not None:
             await self.pc.close()
         if self._own_mic and self._mic is not None:

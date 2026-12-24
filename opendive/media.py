@@ -203,6 +203,9 @@ def make_mic_track(device=None, level_cb=None):
             self._stream.start()
 
         async def recv(self):
+            if self._pts == 0:          # drop what was recorded while connecting, or speech lags behind for good
+                while not self._q.empty():
+                    self._q.get_nowait()
             try:
                 block = await asyncio.to_thread(self._q.get, True, 0.5)
             except queue.Empty:
@@ -234,7 +237,7 @@ class Speaker:
 
     def __init__(self, device=None, level_cb=None):
         self.level_cb = level_cb
-        self._q: "queue.Queue[bytes | None]" = queue.Queue(maxsize=200)
+        self._q: "queue.Queue[bytes | None]" = queue.Queue(maxsize=2000)
         self._sd_stream = None
         self._proc = None
         self._buf = b""

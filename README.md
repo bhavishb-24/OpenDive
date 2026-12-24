@@ -374,6 +374,8 @@ AT-SPI snapping and verification stay on).
   (`sudo apt install intel-media-va-driver i965-va-driver vainfo`), use Settings → *Low-CPU defaults*, or turn off
   the idle breathing orb.
 * **Something started too early** (early start misheard you) → say "stop" / Esc twice, or set `early_start = false`.
+* **Stays on "connecting"** → `opendive doctor` (Windows: Settings → Help → Run check) says whether it is the key, the
+  credits or the network. If a VPN or firewall blocks WebRTC, OpenDive switches to a backup connection by itself.
 * **Gemini: "rate limit, retrying"** → free-tier quota; it retries by itself. Computer Use may need a paid tier.
 * **Tray icon missing on GNOME** → install the "AppIndicator and KStatusNotifierItem Support" extension.
   Everything in the tray is also on hotkeys / CLI.

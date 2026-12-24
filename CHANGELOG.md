@@ -12,6 +12,13 @@
 
 ### Both platforms
 - The first-run setup now opens after a fresh install: the `sk-...` placeholder in the sample config counted as a key.
+- Networks that block WebRTC (many VPNs, offices, firewalls): the voice session now continues over a WebSocket
+  instead of failing with "GPT-Live did not send session.started within 20 s". No live video on that route; actions
+  still see the screen. It has no cheap standby, so a session nobody uses ends after 3 minutes. `live_transport` in
+  config.toml: `auto`, `webrtc` or `websocket`.
+- A missing credit, a wrong key or a lost connection is now named instead of a timeout; `opendive doctor` tests
+  credits, a real voice session and the direct link.
+- What the microphone recorded while connecting is dropped, so speech no longer lags behind.
 - The cost pill no longer covers the Yes / No buttons of a question.
 - Config files are always read and written as UTF-8.
 - `make_capture_backend` may return the same array for an unchanged screen; such frames are neither analysed nor

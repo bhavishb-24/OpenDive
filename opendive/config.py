@@ -149,6 +149,7 @@ class Config:
     video_idle_width: int = 768         # resolution when idle
     video_pause_after_idle_s: int = 45  # stop sending video after this long idle (0 = never); resumes on speech
     live_idle_timeout_s: int = 30       # speech wake policy: standby after N s of silence (0 = always active)
+    live_transport: str = "auto"        # "auto" (WebRTC, else WebSocket) | "webrtc" | "websocket" (network blocks UDP)
     monitor: int = 0                    # 0 = whole virtual screen (all monitors), N = monitor N only
     draw_pointer_in_video: bool = True
 
@@ -519,6 +520,7 @@ video_fps = 5              # while active
 video_fps_idle = 1
 video_pause_after_idle_s = 45
 live_idle_timeout_s = 30   # standby billing ($0.02/min) when nobody speaks
+live_transport = "auto"    # auto | webrtc | websocket (for networks that block UDP; Live then gets no video)
 monitor = 0                # 0 = all monitors
 show_cost_pill = true
 hotkey = "@HOTKEY@"
