@@ -29,9 +29,9 @@ cd OpenDive
 
 then, in the window that opens:
 
-1. paste your key and hit **save key**
-2. click **allow** next to screen recording, accessibility and microphone, and switch opendive on in each
-3. click **restart opendive**. a little orange flower shows up at the top of your screen
+1. pick your ai and paste your key. it checks itself
+2. click **allow** for each permission and switch opendive on
+3. try the shortcut, then your first request. a little orange flower at the top of your screen means it's running
 
 to update, run `git pull` and `./install-mac.sh` again. to remove it, run `./install-mac.sh --uninstall`.
 

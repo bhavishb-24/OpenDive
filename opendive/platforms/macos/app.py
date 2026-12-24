@@ -105,6 +105,21 @@ def _add(menu, title: str, fn=None, checked: bool = False) -> None:
     menu.addItem_(it)
 
 
+def _edit_menu() -> None:
+    """Cmd+V and friends are menu shortcuts: without an Edit menu they do nothing, even in a menu bar app."""
+    bar = NSMenu.alloc().init()
+    for title, items in (("OpenDive", (("Close Window", "performClose:", "w"), ("Quit OpenDive", "terminate:", "q"))),
+                         ("Edit", (("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
+                                   ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")))):
+        m = NSMenu.alloc().initWithTitle_(title)
+        for name, action, key in items:
+            m.addItem_(NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(name, action, key))
+        top = NSMenuItem.alloc().init()
+        top.setSubmenu_(m)
+        bar.addItem_(top)
+    NSApplication.sharedApplication().setMainMenu_(bar)
+
+
 def _status_image():
     for p in (NSBundle.mainBundle().pathForResource_ofType_("menubar", "png"),
               Path(__file__).resolve().parents[3] / "assets/opendive-64.png"):
@@ -121,13 +136,15 @@ class App(NSObject):
     @objc.python_method
     def setup(self, cfg: Config, text_only: bool, dry_run: bool, ask: str, setup_only: bool, calibrate: bool):
         self.cfg, self.text_only, self.dry_run, self.ask = cfg, text_only, dry_run, ask
-        self.setup_only = setup_only or not (ready(cfg) or dry_run and has_key(cfg))
+        first_run = not (cfg.settings_first_run_done or ask or text_only or calibrate)
+        self.setup_only = setup_only or not (ready(cfg) or dry_run and has_key(cfg)) or first_run and not dry_run
         self.calibrate_only = calibrate
         self.backend = self.ui = self.hotkeys = self.settings = self.board = None
 
     def applicationDidFinishLaunching_(self, note):
         try:
             self._status_item()
+            _edit_menu()
             if self.setup_only:
                 self.open_settings()
             else:
@@ -273,16 +290,40 @@ class App(NSObject):
 
     @objc.python_method
     def open_settings(self):
-        from .settings import SettingsWindow
-
+        """Setup until it is finished once, then the settings page."""
         if self.settings is None:
-            self.settings = SettingsWindow.alloc().init()
-            self.settings.build(self)
+            if self.backend is None and (
+                    self.replay or not (self.cfg.settings_first_run_done and ready(self.cfg))):
+                from .onboarding import Onboarding
+
+                self.settings = Onboarding.alloc().init().build(self)
+                if self.replay:
+                    self.settings.go(0)
+            else:
+                from .settings import SettingsWindow
+
+                self.settings = SettingsWindow.alloc().init().build(self)
         self.settings.show()
+
+    @objc.python_method
+    def finish_setup(self):
+        """Last button of the onboarding: start right away, everything is in place."""
+        self.settings = None
+        self.start_backend()
+
+    @objc.python_method
+    def start_backend(self):
+        if self.backend is None:
+            self._start()
+
+    @objc.python_method
+    def restart(self):
+        relaunch()
 
 
 def run_gui(cfg: Config, text_only: bool = False, dry_run: bool = False, ask: str = "", setup_only: bool = False,
-            calibrate: bool = False) -> int:
+            calibrate: bool = False, replay: bool = False) -> int:
+    """replay: show the onboarding from its first screen even if it was finished before."""
     lock = single_instance()
     if lock is None:
         app = bundle_path()
@@ -295,6 +336,7 @@ def run_gui(cfg: Config, text_only: bool = False, dry_run: bool = False, ask: st
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     delegate = App.alloc().init()
     delegate.setup(cfg, text_only, dry_run, ask, setup_only, calibrate)
+    delegate.replay = replay
     app.setDelegate_(delegate)
     # plain Python signal handlers never run while Cocoa waits for events
     for sig in (signal.SIGTERM, signal.SIGINT):

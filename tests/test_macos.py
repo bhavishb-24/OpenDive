@@ -145,6 +145,10 @@ def test_platform_pieces_are_real():
     from opendive.platforms import current
     from opendive.platforms.base import Accessibility, CaptureBackend, Hotkeys, InputBackend
 
+    import Quartz
+
+    if not Quartz.CGGetActiveDisplayList(1, None, None)[2]:
+        pytest.skip("the display is asleep")
     p = current()
     inp, snapback = p.make_cursor_backend("snapback")
     assert isinstance(inp, InputBackend) and snapback and len(inp.pointer()) == 2

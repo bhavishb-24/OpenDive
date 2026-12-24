@@ -11,7 +11,9 @@ Works on macOS 14 or newer (tested on Apple silicon, macOS 26). Install with `./
 | Text recognition | `ocr.py` | Vision framework, no tesseract |
 | Hotkeys | `hotkeys.py` | Carbon hotkeys (no permission needed), `NSEvent` monitor for Esc twice |
 | Apps, windows, volume | `apps.py` | the Mac side of the instant commands |
-| Menu bar app, settings | `app.py`, `settings.py`, `permissions.py` | setup window lists what is still needed |
+| Menu bar app | `app.py`, `permissions.py` | |
+| Onboarding | `onboarding.py`, `stage.py`, `mascot.py` | steps on the left, one animated scene per step on the right |
+| Settings, controls | `settings.py`, `ui.py` | native, light and dark |
 | Doctor | `doctor.py` | `opendive doctor` |
 | App bundle | `/packaging/macos` | small launcher that runs Python in-process, so permissions belong to OpenDive |
 

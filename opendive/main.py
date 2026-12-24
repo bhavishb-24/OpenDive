@@ -924,7 +924,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "settings" and host.IS_MAC:
         from .platforms.macos.app import run_gui as run_mac
 
-        return run_mac(cfg, setup_only=True)
+        return run_mac(cfg, setup_only=True, replay=args.onboarding)
     if args.command == "settings":
         from .settings_app import run_settings
 
