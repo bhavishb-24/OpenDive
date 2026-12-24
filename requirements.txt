@@ -9,6 +9,7 @@ python-xlib>=0.33
 sounddevice>=0.4
 httpx>=0.27
 tomli>=2.0; python_version < "3.11"
+pyopenssl<26.5; python_version < "3.11"   # aiortc 1.15 (the last one for 3.10) hangs with 26.5
 
 # ---- OPTIONAL (install.sh installs each separately and continues if one fails; OpenDive falls back) ----
 # skia-python>=87.6            # Skydive-size overlay, animations and the app icon (apt: libegl1); fallback: cairo overlay
