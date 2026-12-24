@@ -212,8 +212,9 @@ class LiveSession:
             "audio": {"output": {"voice": self.cfg.voice}},
             "delegation": deleg,
         }
-        if websocket:
+        if websocket or not self.cfg.live_video:
             cfg["instructions"] += NO_VIDEO_RULE
+        if websocket:
             cfg["audio"]["format"] = {"type": "audio/pcm", "rate": 24000}
         elif self.cfg.live_idle_timeout_s > 0:
             # Standby when nobody talks (billed at the lower standby rate); microphone speech wakes it.
@@ -298,9 +299,17 @@ class LiveSession:
                                + (f" ({self.ws.close_reason})" if self.ws.close_reason else ""))
         self.ws.streaming = True
         log.info("GPT-Live connected over WebSocket")
-        self._governor = asyncio.ensure_future(self._websocket_governor())
+        self._governor = asyncio.ensure_future(self._voice_governor())
 
-    async def _websocket_governor(self) -> None:
+    def _unused(self, idle_for: float) -> bool:
+        """Ends a session nobody uses. The WebSocket has no cheap standby, so it always has a limit."""
+        limit = self.cfg.live_end_idle_s or (WS_IDLE_END_S if self.ws is not None and self.cfg.live_idle_timeout_s > 0 else 0)
+        if limit <= 0 or idle_for <= limit or self.on_lost is None or self.engine.gate.waiting:
+            return False
+        self.on_lost("Stopped listening to save credits. Press the shortcut to continue.")
+        return True
+
+    async def _voice_governor(self) -> None:
         """No video to steer here: keep the capture rate in step, and end a session nobody uses."""
         while not self.closed.is_set():
             await asyncio.sleep(0.5)
@@ -309,8 +318,8 @@ class LiveSession:
             idle_for = time.monotonic() - self._last_activity
             if self.capture is not None and hasattr(self.capture, "set_active"):
                 self.capture.set_active(idle_for < 8 and not self.paused)
-            if self.cfg.live_idle_timeout_s > 0 and idle_for > WS_IDLE_END_S and self.on_lost is not None:
-                return self.on_lost("Stopped listening to save credits. Press the shortcut to continue.")
+            if self._unused(idle_for):
+                return
 
     async def _connect_webrtc(self) -> None:
         from aiortc import RTCPeerConnection, RTCRtpSender, RTCSessionDescription
@@ -340,19 +349,20 @@ class LiveSession:
         if self._mic is None:
             self._mic = self._make_mic()
         pc.addTrack(self._mic)
-        # desktop video: send-only transceiver, H.264 preferred (required by GPT-Live video)
-        self._video_track = make_screen_track(
-            self.capture, self.cfg.video_fps, self.cfg.video_max_width,
-            pointer_fn=user_pointer_fn(self.engine.inp) if self.cfg.draw_pointer_in_video else None,
-            encoder=getattr(self.cfg, "video_encoder", "auto"), device=getattr(self.cfg, "vaapi_device", "/dev/dri/renderD128"),
-            on_change=getattr(self.cfg, "video_on_change", True))
-        tr = pc.addTransceiver(self._video_track, direction="sendonly")
-        caps = RTCRtpSender.getCapabilities("video")
-        h264 = [c for c in caps.codecs if c.mimeType.lower() == "video/h264"]
-        rtx = [c for c in caps.codecs if c.mimeType.lower() == "video/rtx"]
-        if h264:
-            tr.setCodecPreferences(h264 + rtx)
-        self._video_sender = tr.sender
+        if self.cfg.live_video:
+            # desktop video: send-only transceiver, H.264 preferred (required by GPT-Live video)
+            self._video_track = make_screen_track(
+                self.capture, self.cfg.video_fps, self.cfg.video_max_width,
+                pointer_fn=user_pointer_fn(self.engine.inp) if self.cfg.draw_pointer_in_video else None,
+                encoder=getattr(self.cfg, "video_encoder", "auto"), device=getattr(self.cfg, "vaapi_device", "/dev/dri/renderD128"),
+                on_change=getattr(self.cfg, "video_on_change", True))
+            tr = pc.addTransceiver(self._video_track, direction="sendonly")
+            caps = RTCRtpSender.getCapabilities("video")
+            h264 = [c for c in caps.codecs if c.mimeType.lower() == "video/h264"]
+            rtx = [c for c in caps.codecs if c.mimeType.lower() == "video/rtx"]
+            if h264:
+                tr.setCodecPreferences(h264 + rtx)
+            self._video_sender = tr.sender
         # event channel must exist before the offer
         self.dc = pc.createDataChannel("oai-events")
         self.dc.on("message", self._on_message)
@@ -371,6 +381,9 @@ class LiveSession:
             await asyncio.sleep(0.05)
         if not await self._wait_started(12):
             raise LinkError("GPT-Live did not send session.started")
+        if not self.cfg.live_video:
+            self._governor = asyncio.ensure_future(self._voice_governor())
+            return
         self._video_on = True
         self.engine.costs.video_on(True)
         self._governor = asyncio.ensure_future(self._video_governor())
@@ -404,6 +417,8 @@ class LiveSession:
                 self._last_activity = time.monotonic()
             idle_for = time.monotonic() - self._last_activity
             active = busy or idle_for < 8
+            if self._unused(idle_for):
+                return
             if self.capture is not None and hasattr(self.capture, "set_active"):
                 self.capture.set_active(active)
             self._video_track.fps = self.cfg.video_fps if active else self.cfg.video_fps_idle
@@ -896,6 +911,18 @@ class TextSession:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.last_result: TaskResult | None = None
         self.on_command: Callable[[str], str | None] | None = None
+        self.history: list[tuple[float, str, str]] = []      # (when, request, answer), so "now make it shorter" works
+        self._asked = ""
+
+    def context(self) -> str:
+        now = time.monotonic()
+        lines = [f"User: {q[:300]}\nYou: {a[:600]}" for t, q, a in self.history[-4:] if now - t < 600]
+        return "Earlier in this conversation:\n" + "\n".join(lines) if lines else ""
+
+    def _remember(self, answer: str) -> None:
+        if self._asked and answer:
+            self.history.append((time.monotonic(), self._asked, answer))
+            del self.history[:-8]
 
     async def connect(self) -> None:
         self.loop = asyncio.get_running_loop()
@@ -911,6 +938,7 @@ class TextSession:
             if reply:
                 self.ui.toast(reply)
                 return
+        context, self._asked = self.context(), text
         if self.runner is not None:
             from .intents import split_clauses
 
@@ -918,7 +946,7 @@ class TextSession:
                 self.runner.cancel_all()
             g = self.runner.new_group()
             for t in [c.text for c in split_clauses(text, final=True) if c.text] or [text]:
-                self.runner.submit(t, group=g)
+                self.runner.submit(t, group=g, context=context)
             return
         prev = self._task
         if prev and not prev.done():
@@ -933,8 +961,10 @@ class TextSession:
             if prev is not None and not prev.done():
                 await asyncio.wait({prev}, timeout=3)
                 await asyncio.sleep(0.05)
-            res = await self.engine.run_task(text, "", progress)
+            res = await self.engine.run_task(text, context, progress)
             self.last_result = res
+            if res.status != "cancelled":
+                self._remember(res.summary)
             self.ui.caption("opendive", res.summary)
             if res.status != "cancelled":
                 self.ui.reply(res.summary, True)
@@ -944,6 +974,7 @@ class TextSession:
 
     def _report(self, group: int, status: str, summary: str) -> None:
         if status != "cancelled" and summary:
+            self._remember(summary)
             self.ui.caption("opendive", summary)
             self.ui.reply(summary, True)
 

@@ -25,12 +25,25 @@
 - **Private apps** (window → Privacy): their windows are blacked out in every picture before it leaves the PC. Password
   managers are on the list from the start.
 - Finds and opens your files by name; "pause the music", "next song" and "lock my PC" are instant.
+- Starting OpenDive while an older copy runs, also one from another folder, now replaces that copy; before, the old one
+  answered and started listening without a window. The installer stops every copy and corrects taskbar pins and "Start with
+  Windows". The window shows its version, and if it cannot open, OpenDive tries again and then says why.
+- **Cost** (window → Cost): "Balanced" (the default on Windows) leaves out the live video, ends a voice session after two
+  quiet minutes, and lets Luna answer questions and work with tools while the chosen model clicks. "Lowest cost" replaces
+  the live conversation by press, speak, done (`gpt-transcribe`) and starts every task on Luna. "Best quality" is as before.
+  Today's and this month's estimate, and an optional daily limit.
+- Works without clicking: reads PDF, Word, Excel, PowerPoint and text files, writes new documents, reads web pages, looks things
+  up on the web, uses the clipboard, arranges windows, opens Windows settings pages. A PowerShell command is shown in full and
+  runs only after a click on Yes. "Remember that ..." keeps a note (window → Privacy).
+- More connected apps: Canva, Airtable, Granola, Stripe, Wix, monday.com.
 - Typing a request while OpenDive is paused no longer opens the microphone or a voice session.
 - `.github/workflows/tests.yml` runs the tests on Ubuntu and on Windows.
 
 ### Both platforms
 - "Remind me at five to call Mom and send the report" and other requests about later stay one request: the early start no
   longer runs the second half at once.
+- `cost_mode` (`best`, `balanced`, `saver`), `live_video` and `live_end_idle_s` in config.toml; unset, nothing changes on Linux.
+- Typed follow-ups ("now make it shorter") know the last requests.
 - `ActionEngine.toolbox`: an optional hook with which a platform offers the model more tools.
 - The first-run setup now opens after a fresh install: the `sk-...` placeholder in the sample config counted as a key.
 - Networks that block WebRTC (many VPNs, offices, firewalls): the voice session now continues over a WebSocket

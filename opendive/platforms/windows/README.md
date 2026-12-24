@@ -17,10 +17,13 @@ Settings → Help → Run check.
 | `video.py` | Software H.264 by default; `video_encoder = "hardware"` tries NVENC, Quick Sync, AMF and Media Foundation. |
 | `tray.py`, `app.py` | Icon and menu next to the clock; start-up, settings reload, monitor changes, `doctor`. |
 | `settings_ui.py`, `home.py` | The window: Home, settings and first-run setup (PySide6), in its own process. |
-| `pages.py` | The Apps, Routines and Privacy pages. |
+| `pages.py` | The Apps, Routines, Cost and Privacy pages. |
 | `connections.py` | Connected apps: MCP over HTTPS, OAuth sign-in in the browser, keys encrypted with DPAPI. |
 | `planner.py` | Routines and reminders (`planner.json`). |
 | `files.py` | Finds files (Windows Search, else the usual folders) and opens documents, never programs. |
+| `desktop.py` | Work without clicking: windows, clipboard, reading and writing documents, web pages, PowerShell, speech. |
+| `dictation.py` | "Lowest cost": records one request until you pause and has it transcribed. |
+| `spend.py` | Estimated cost per day (`spending.json`) and the daily limit. |
 | `privacy.py` | Blacks out private windows in every picture. |
 | `toolbox.py` | Offers all of the above to the action model. |
 | `link.py` | Connection between the app and its window: JSON over a named pipe with a random key. |
@@ -38,6 +41,9 @@ decrypt them.
 * Windows blocks input to programs that run as administrator and to permission prompts. OpenDive says so when it happens.
 * What OpenDive reads from a connected app goes to the AI model, like a screenshot does. Text from there is treated as
   untrusted, and changes are asked for unless you switch that off.
+* The model can read documents on this PC, except in folders for settings and keys (`AppData`, `.ssh`, ...), and public web
+  pages, not addresses in your own network. PowerShell commands run as you, after a click on Yes; a spoken yes does not count.
+* `process.VERSION` goes up with every download: a newer copy ends an older one that is still running.
 * Private windows are matched by program name or by words in the window title. Where another window lies over a private one,
   a little more than necessary is black. Taskbar and Alt+Tab previews are not covered.
 * Text recognition is optional: `winget install UB-Mannheim.TesseractOCR` helps the Luna and Gemini models.

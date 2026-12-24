@@ -30,6 +30,7 @@ class Backend:
     quiet_typing = False                         # GUI hook: typing while paused runs the task without opening the microphone
     extra_command = None                         # GUI hook: (text) -> reply when the platform handled it (routines)
     _quiet = None
+    _talk: list = []                             # requests and answers of the last minutes, for follow-ups
     provider = "openai"        # class defaults keep partially constructed Backends (tests, tools) consistent
     runner = None
     def __init__(self, cfg: Config, ui: bus.NullUi, text_only: bool = False, dry_run: bool = False):
@@ -102,6 +103,7 @@ class Backend:
             make_fast = getattr(plat, "make_fast_executor", FastExecutor)
             fast = make_fast(self.inp, cfg.browser) if cfg.fast_path else None
             self.runner = IntentRunner(self.engine, fast, self.capture, ui)
+        self._talk = []
         self.on_quit = None                      # GUI hook: "quit OpenDive", said or typed
         self.on_settings_changed = None          # GUI hook (tray radio items)
         ui.set_model(self.model_status())
@@ -228,6 +230,7 @@ class Backend:
             return self._quiet.submit_text(text)
         self.engine.calibration = self._load_cal()
         s = self._quiet = TextSession(self.engine, self.ui, runner=self.runner)
+        s.history = self._talk
         s.on_command, s.loop = self.handle_command, asyncio.get_running_loop()
         self.gate.bind(s.loop)
         s.submit_text(text)

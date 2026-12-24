@@ -254,14 +254,63 @@ class Routines(QWidget):
                                  label("None. Say “remind me in 20 minutes to check the oven”.", "info"))
 
 
+MODES = [("saver", "Lowest cost", "Press, say one request, done. About half a cent per minute of speech. The cheap model tries "
+          "first and hands over when it gets stuck."),
+         ("balanced", "Balanced", "Live conversation, $0.05 per minute while you talk, and it stops by itself after two quiet "
+          "minutes. The cheap model answers questions and works in connected apps; the precise one clicks."),
+         ("best", "Best quality", "Live conversation that also watches your screen, $0.07 per minute. The model you chose "
+          "under OpenAI does everything.")]
+
+
+class Cost(QWidget):
+    LIMITS = [(0.0, "No limit"), (0.5, "$0.50"), (1.0, "$1"), (2.0, "$2"), (5.0, "$5"), (10.0, "$10"), (25.0, "$25")]
+
+    def __init__(self, settings):
+        super().__init__()
+        from .settings_ui import button, card, label, row
+
+        self.store = settings.store
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(14)
+        self.spent = label("", "text")
+        self.spent.hide()
+        v.addWidget(self.spent)
+        self.buttons = {m: button("Use", lambda m=m: self.choose(m)) for m, _n, _d in MODES}
+        v.addWidget(card(*(row(n, d, self.buttons[m]) for m, n, d in MODES)))
+        v.addWidget(card(row("Stop for today at", "OpenDive stops when its own estimate reaches this.",
+                             settings._combo("daily_limit_usd", self.LIMITS))))
+        v.addWidget(label("What OpenDive does costs extra: roughly 2 to 8 cents for a task with clicking, usually less than one for a "
+                          "question. Instant commands like “open Spotify” cost nothing but the voice. All of this is "
+                          "OpenDive's own estimate; OpenAI's bill counts.",
+                          "desc"))
+        self._show()
+
+    def choose(self, mode: str) -> None:
+        self.store.set("cost_mode", mode)
+        self._show()
+
+    def _show(self) -> None:
+        from .settings_ui import set_state
+
+        now = self.store.get("cost_mode") or "balanced"
+        for m, b in self.buttons.items():
+            set_state(b, "on" if m == now else "", "✓ In use" if m == now else "Use")
+
+    def set_spent(self, today: float, month: float) -> None:
+        self.spent.setText(f"Today ${today:.2f} · this month ${month:.2f}")
+        self.spent.show()
+
+
 class Privacy(QWidget):
     """Works without the running app too: it is an ordinary setting."""
 
-    def __init__(self, store):
+    def __init__(self, settings, do=None):
         super().__init__()
-        from .settings_ui import button, card, label
+        from .settings_ui import button, card, label, row
 
-        self.store = store
+        self.store = store = settings.store
+        self.do = do
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(14)
@@ -273,7 +322,24 @@ class Privacy(QWidget):
         self.name.returnPressed.connect(self._add)
         v.addWidget(card(_box(label("Hide another app", "rowtitle"), _line(self.name, button("Add", self._add), stretch=False))))
         v.addWidget(label("Small previews that Windows shows, like the ones over the taskbar, are not covered.", "desc"))
+        v.addWidget(card(row("Windows commands", "OpenDive may suggest a PowerShell command when nothing else helps. You see it and "
+                             "say yes or no, every time.", settings._check("allow_commands"))))
+        self.memory = QVBoxLayout()
+        self.memory.setSpacing(10)
+        if do is not None:
+            v.addWidget(label("What OpenDive remembers", "title"))
+            v.addLayout(self.memory)
+            self.set_notes([])
         self._show()
+
+    def set_notes(self, notes: list[dict]) -> None:
+        from .settings_ui import button, card, label, row
+
+        if self.do is None:
+            return
+        _clear(self.memory)
+        rows = [row(n["text"], "", button("Forget", lambda i=n["id"]: self.do("plan_delete", i))) for n in notes]
+        self.memory.addWidget(card(*rows) if rows else label("Nothing yet. Say “remember that my sister is called Anna”.", "info"))
 
     def _set(self, names: list[str]) -> None:
         self.store.set("private_apps", names)

@@ -219,6 +219,13 @@ class Config:
     warm_connections: bool = True       # keep HTTP connections to the action model warm while you speak
     precompute_marks: bool = True       # compute set-of-marks in the background while you speak
     # cursor
+    # cost (see tiers.py): "" / "best" = action_model for everything; "balanced" = Luna for questions and tools, the
+    # action model as soon as something has to be clicked; "saver" = Luna first, the action model when it gets stuck
+    cost_mode: str = ""
+    live_video: bool = True             # stream the screen to GPT-Live (+$0.02/min); the action model looks for itself
+    live_end_idle_s: int = 0            # end the voice session after this long without use (0 = stay on standby)
+    daily_limit_usd: float = 0.0        # Windows: stop when today's estimated cost reaches this (0 = no limit)
+    allow_commands: bool = True         # Windows: PowerShell commands; each one is shown and asked for
     close_to_tray: bool = False         # Windows: closing the window keeps OpenDive running next to the clock
     private_apps: list = field(default_factory=lambda: ["1Password", "Bitwarden", "KeePass", "KeePassXC", "Dashlane",
                                                         "LastPass", "Proton Pass"])   # Windows: blacked out in every picture

@@ -40,6 +40,13 @@ CATALOG = [
     Service("notion", "Notion", "https://mcp.notion.com/mcp", "Find, read and write your pages."),
     Service("todoist", "Todoist", "https://ai.todoist.net/mcp", "Add, find and finish tasks."),
     Service("linear", "Linear", "https://mcp.linear.app/mcp", "Issues and projects."),
+    Service("canva", "Canva", "https://mcp.canva.com/mcp", "Find, create and export designs."),
+    Service("airtable", "Airtable", "https://mcp.airtable.com/mcp", "Read and update your bases."),
+    Service("granola", "Granola", "https://mcp.granola.ai/mcp", "Search your meeting notes."),
+    Service("stripe", "Stripe", "https://mcp.stripe.com/", "Customers, payments and invoices."),
+    Service("wix", "Wix", "https://mcp.wix.com/mcp", "Your Wix sites."),
+    Service("monday", "monday.com", "https://mcp.monday.com/mcp", "Boards and tasks.",
+            "Personal API token (monday.com → your picture → Developers)"),
     Service("github", "GitHub", "https://api.githubcopilot.com/mcp/", "Repositories, issues and pull requests.",
             "Personal access token (github.com → Settings → Developer settings)"),
 ]

@@ -71,7 +71,9 @@ QComboBox::drop-down { border: none; width: 22px; }
 QComboBox QAbstractItemView { background: #FFFFFF; selection-background-color: #FFE3DB; selection-color: #1D1D1F; }
 QProgressBar { background: #E9E7E5; border: none; border-radius: 4px; max-height: 8px; min-height: 8px; }
 QProgressBar::chunk { background: #FF6B4A; border-radius: 4px; }
-QListWidget { background: #ECEAE8; border: none; border-right: 1px solid #DFDDDB; font-size: 14px; padding: 12px 8px; outline: none; }
+QWidget#side { background: #ECEAE8; border-right: 1px solid #DFDDDB; }
+QLabel#version { font-size: 12px; color: #6E6E73; margin-left: 20px; }
+QListWidget { background: transparent; border: none; font-size: 14px; padding: 12px 8px; outline: none; }
 QListWidget::item { border-radius: 8px; padding: 9px 12px; margin: 1px 0; }
 QListWidget::item:hover { background: #E2E0DE; }
 QListWidget::item:selected { background: #1D1D1F; color: #FFFFFF; }
@@ -560,13 +562,13 @@ class Settings(QWidget):
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
         self.nav = QListWidget()
-        self.nav.setFixedWidth(180)
         self.nav.setAccessibleName("Settings sections")
         self.stack = QStackedWidget()
-        from .pages import Apps, Privacy, Routines
+        from .pages import Apps, Cost, Privacy, Routines
 
         self.apps = self.routines = None
-        pages = [("Privacy", lambda: [Privacy(store)])]
+        self.cost, self.privacy = Cost(self), Privacy(self, home.do if home is not None else None)
+        pages = [("Cost", lambda: [self.cost]), ("Privacy", lambda: [self.privacy])]
         if home is not None:                       # opened by the running app, see home.py
             self.nav.addItem("Home")
             self.stack.addWidget(home)
@@ -577,11 +579,25 @@ class Settings(QWidget):
             self.nav.addItem(name)
             self.stack.addWidget(self._page(name, build()))
         self.nav.currentRowChanged.connect(self._show)
-        h.addWidget(self.nav)
+        side = QWidget()
+        side.setObjectName("side")
+        side.setFixedWidth(180)
+        sv = QVBoxLayout(side)
+        sv.setContentsMargins(0, 0, 0, 10)
+        sv.addWidget(self.nav, 1)
+        from .process import VERSION
+
+        self.version = label(f"Version {VERSION}", "version")
+        sv.addWidget(self.version)
+        h.addWidget(side)
         h.addWidget(self.stack, 1)
         self.nav.setCurrentRow(0)
 
     def set_state(self, state: dict) -> None:
+        if "spent" in state:
+            self.cost.set_spent(*state["spent"])
+        if "notes" in state:
+            self.privacy.set_notes(state["notes"])
         if self.apps is not None and "apps" in state:
             self.apps.set_state(state["apps"])
         if self.routines is not None and "routines" in state:
@@ -911,13 +927,14 @@ def render_previews(out_dir: str | Path, config: Path) -> list[Path]:
     snap(w, "home-2-listening")
     soon = dt.datetime.now().replace(microsecond=0) + dt.timedelta(minutes=20)
     w.on_message({"state": {
+        "spent": [0.12, 3.4], "voice": "live", "notes": [{"id": "n", "text": "My sister is called Anna"}],
         "apps": [{"id": "todoist", "name": "Todoist", "tools": 28, "ask": True, "status": ""},
                  {"id": "notion", "name": "", "tools": 0, "ask": True, "status": "connecting"},
                  {"id": "home", "name": "Home Assistant", "tools": 21, "ask": False, "status": ""}],
         "routines": [{"id": "a", "name": "Start work", "steps": "open Outlook, open Slack and turn the volume to 30%", "at": "09:00", "days": "weekdays"},
                      {"id": "b", "name": "Movie time", "steps": "open Netflix full screen and mute notifications", "at": "", "days": ""}],
         "reminders": [{"id": "c", "text": "Check the oven", "at": soon.isoformat(), "run": False}]}})
-    for page in ("apps", "routines"):
+    for page in ("apps", "routines", "cost", "privacy"):
         w.settings.open(page)
         snap(w, f"home-{page}")
     w._quitting = True

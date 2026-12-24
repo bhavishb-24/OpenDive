@@ -14,9 +14,10 @@ from . import privacy, process
 from . import win32 as w
 
 log = logging.getLogger("opendive.windows")
+SEARCH_USD = 0.01                                  # per web search, on top of the tokens
 
 # config keys that can change while OpenDive runs; anything else restarts it (takes about two seconds)
-LIVE_KEYS = {"close_to_tray", "private_apps", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
+LIVE_KEYS = {"close_to_tray", "daily_limit_usd", "allow_commands", "private_apps", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
 
 
 def icon_path() -> Path | None:
@@ -37,6 +38,16 @@ def ensure_setup(cfg: Config) -> Config | None:
     new = load_config()
     new.debug = cfg.debug
     return None if missing(new) or not new.settings_first_run_done else new
+
+
+def apply_cost_mode(cfg: Config) -> Config:
+    """Windows starts out economical. Anything set by hand in config.toml wins."""
+    mode = cfg.cost_mode if cfg.cost_mode in ("best", "balanced", "saver") else "balanced"
+    want = {"best": {"live_end_idle_s": 600},
+            "balanced": {"live_video": False, "live_idle_timeout_s": 10, "live_end_idle_s": 120}}.get(mode, {})
+    if mode == "saver":                            # voice goes through dictation.py; this is for the case it cannot
+        want = {"live_video": False, "live_idle_timeout_s": 5, "live_end_idle_s": 60}
+    return cfg.merged(cost_mode=mode, **{k: v for k, v in want.items() if k not in cfg.explicit})
 
 
 def changed_keys(old: Config, new: Config) -> set[str]:
@@ -72,6 +83,8 @@ class App:
 
             def reply(ui, text, final=True):
                 super().reply(text, final)
+                if final and not self.backend.active and self.backend.cfg.reply_mode in ("voice", "both"):
+                    self.speak(text)
                 self.link.say("opendive", text, more=not final)
 
             def toast(ui, text):
@@ -80,12 +93,16 @@ class App:
 
         privacy.names = list(cfg.private_apps)     # before the first picture is taken
         self.cfg = cfg
+        self.dictation = None
+        self._waiting: dict[str, tuple[float, dict]] = {}
+        self._window_env: dict[str, str] = {}
         self._settings = None
         self.backend = None
         self.link = AppLink(self.on_window)
         if window:
             self.open_window()               # first, so something is on screen while the rest loads
         self.loop = UiLoop()
+        w.user32.SetPropW(self.loop.hwnd, process.VERSION_PROP, process.VERSION)
         self.overlay = WindowsOverlay(
             cfg.accent, on_stop=self.stop, on_text=self.submit,
             on_confirm=lambda ok: self.backend.confirm(ok), show_cost=cfg.show_cost_pill, on_menu=lambda _e: self.menu(),
@@ -118,42 +135,167 @@ class App:
         self.loop.every(1.0, self.check_config)
         self.loop.every(0.1, self.publish)
         self.loop.every(1.0, self.check_plans)
+        self.loop.every(1.0, self.check_window)
+        self.loop.every(1.0, self.check_cost)
         self.publish()
         self.loop.later(3.0, self.log_state)
 
     # -- actions (main thread or hotkey thread)
     def toggle(self) -> None:
-        self.backend.toggle_session()
+        if not (self.backend.active or self.dictation is not None and self.dictation.active) and self.over_limit():
+            return
+        if self.dictation is not None and not self.backend.active:
+            self.dictation.toggle()
+        else:
+            self.backend.toggle_session()
 
     def stop(self) -> None:
-        if self._waiting:                          # a scheduled routine that is about to start
+        if self.dictation is not None and self.dictation.active:
+            self.dictation.cancel()
+        elif self._waiting:                          # a scheduled routine that is about to start
             self._waiting.clear()
             self.ui.toast("Skipped")
         else:
             self.backend.stop_or_end()
+
+    # -- "saver": one request per press instead of a live conversation
+    def make_dictation(self):
+        from .dictation import Dictation
+
+        b = self.backend
+        if b.cfg.cost_mode != "saver" or b.provider != "openai" or b.text_only:
+            return None
+        return Dictation(b.cfg.input_device, self.ui.set_level, self.on_dictation, self.on_speech)
+
+    def on_dictation(self, state: str) -> None:
+        if state == "listening":
+            return self.ui.set_status(bus.LISTENING)
+        if state == "sending":
+            return self.ui.set_status(bus.THINKING)
+        b = self.backend
+        self.ui.set_status(bus.CONFIRM if b.gate.waiting else bus.WORKING if self.working() else bus.PAUSED)
+        if state == "nothing":
+            self.ui.toast("I didn't hear anything")
+        elif state == "no_mic":
+            self.ui.toast("No microphone. Check it under Voice in the OpenDive window")
+
+    def on_speech(self, wav: bytes, seconds: float) -> None:
+        from ...live import friendly_error
+        from .dictation import transcribe
+
+        def done(f):
+            try:
+                text = f.result()
+            except Exception as e:
+                log.warning("transcription failed: %s", e)
+                self.on_dictation("failed")
+                return self.ui.toast(friendly_error(e))
+            self.submit(text) if text else self.on_dictation("nothing")
+        self.backend.call(transcribe(self.backend.client, wav, seconds, self.backend.costs)).add_done_callback(done)
+
+    def speak(self, text: str) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        from . import desktop
+
+        if self._speaker is None:
+            self._speaker = ThreadPoolExecutor(1, "speech")
+        self._speaker.submit(desktop.speak, text)
+
+    # -- cost
+    def over_limit(self) -> bool:
+        limit = self.backend.cfg.daily_limit_usd
+        if limit <= 0 or self.spend.today() < limit:
+            return False
+        self.ui.toast(f"Today's limit of ${limit:g} is reached. You can change it under Cost in the OpenDive window")
+        return True
+
+    def check_cost(self) -> None:
+        b = self.backend
+        before = self.spend.today()
+        self.spend.meter(b.costs.usd)
+        self._cost_ticks += 1
+        if self._cost_ticks % 15 == 0:
+            self.spend.save()
+        now = self.spend.today()
+        self.link.update(spent=[round(now, 2), round(self.spend.month(), 2)])
+        limit = b.cfg.daily_limit_usd
+        if limit > 0 and before < limit <= now:
+            self._waiting.clear()
+            if self.working() or b.gate.waiting:
+                b.stop_or_end()
+            if b.active:
+                b.end_session()
+            self.over_limit()
+
+    async def web_search(self, question: str) -> str:
+        """Its own small request, so a key without this tool only loses the search."""
+        from ...config import action_prices
+        from ...tiers import LIGHT_MODEL
+
+        b, last = self.backend, None
+        for model in dict.fromkeys((LIGHT_MODEL, b.cfg.action_model)):
+            try:
+                r = await b.client.responses.create(
+                    model=model, tools=[{"type": "web_search"}], input=question, store=False,
+                    instructions="Look this up. Answer in at most 150 words, with dates where they matter, and the source links.")
+            except Exception as e:
+                last = e
+                continue
+            u, (pin, pcached, pout) = r.usage, action_prices(b.cfg, model)
+            cached = getattr(getattr(u, "input_tokens_details", None), "cached_tokens", 0) or 0
+            calls = sum(1 for x in r.output if getattr(x, "type", "") == "web_search_call")
+            tokens = ((u.input_tokens - cached) * pin + cached * pcached + u.output_tokens * pout) / 1e6 if u else 0.0
+            b.costs.add_extra(calls * SEARCH_USD + tokens)
+            return r.output_text or "nothing found"
+        log.warning("web search failed: %s", last)
+        return "error: web search is not available; use the browser"
+
+    def confirm_command(self, command: str, purpose: str) -> bool:
+        from . import desktop
+
+        self.ui.set_status(bus.CONFIRM)
+        self.ui.toast("Please answer the question on your screen")
+        try:
+            return desktop.ask_command(command, purpose)
+        finally:
+            self.ui.set_status(bus.WORKING)
+
+    def quick(self, text: str) -> str | None:
+        fast = self.backend.runner.fast if self.backend.runner is not None else None
+        fa = fast.parse(text) if fast is not None else None
+        return fast.execute(fa) if fa is not None else None
 
     # -- routines, reminders, connected apps
     def make_tools(self) -> None:
         from .connections import Connections
         from .launcher import _start, open_target
         from .planner import Planner
+        from .spend import Spend
         from .toolbox import Toolbox
 
         async def open_url(url: str) -> None:
             open_target(url)
         folder = config_path().parent
-        self._waiting: dict[str, tuple[float, dict]] = {}
         self._started: dict[str, float] = {}
         self.planner = Planner(folder / "planner.json", on_change=self.publish_plans)
         self.connections = Connections(folder, on_change=lambda: self.link.update(apps=self.connections.public()), open_url=open_url)
-        self.backend.engine.toolbox = Toolbox(self.planner, self.connections, _start)      # files.check_open comes first
+        b = self.backend
+        b.engine.toolbox = Toolbox(self.planner, self.connections, _start,                 # files.check_open comes first
+                                   quick=self.quick, search=self.web_search if b.provider == "openai" else None,
+                                   commands=lambda: b.cfg.allow_commands, confirm=self.confirm_command)
+        self.spend = Spend(folder / "spending.json")
+        self._cost_ticks, self._speaker = 0, None
+        self.dictation = self.make_dictation()
+        self.link.update(voice="press" if self.dictation is not None else "live")
         self.backend.quiet_typing = True
         self.backend.extra_command = self.said
         self.publish_plans()
         self.link.update(apps=self.connections.public())
 
     def publish_plans(self) -> None:
-        self.link.update(routines=[dict(r) for r in self.planner.routines], reminders=[dict(r) for r in self.planner.reminders])
+        self.link.update(routines=[dict(r) for r in self.planner.routines], reminders=[dict(r) for r in self.planner.reminders],
+                         notes=[dict(n) for n in self.planner.notes])
 
     def said(self, text: str) -> str | None:
         """Every request passes here first: is it the name of a routine? (backend thread)"""
@@ -165,6 +307,8 @@ class App:
         return f"Starting “{r['name']}”"
 
     def run_routine(self, r: dict) -> None:
+        if self.over_limit():
+            return
         self._started[r["id"]] = time.monotonic()
         self.ui.toast(f"Starting “{r['name']}”")
         self.backend.submit_text(r["steps"])
@@ -229,7 +373,10 @@ class App:
 
     def submit(self, text: str) -> None:
         self.link.say("you", text)
-        self.backend.submit_text(text)
+        if not self.over_limit():
+            self.backend.submit_text(text)
+        elif self.dictation is not None:
+            self.on_dictation("cancel")
 
     def on_window(self, do: str, value) -> None:
         """A button in the window (link thread)."""
@@ -239,7 +386,8 @@ class App:
         elif b is None:
             return
         elif do == "toggle":
-            b.toggle_session()
+            if b.quiet_typing:                         # make_tools has run
+                self.toggle()
         elif do == "stop":
             self.stop()
         elif do.startswith(("app_", "routine_", "plan_")):
@@ -251,7 +399,7 @@ class App:
 
     def publish(self) -> None:
         b = self.backend
-        self.link.update(active=b.active, busy=bool(b.engine.busy or (b.runner is not None and b.runner.busy)),
+        self.link.update(active=b.active or self.dictation is not None and self.dictation.active, busy=self.working(),
                          listen_key=self.keys["listen"], text_key=self.keys["text"])
 
     def menu(self) -> None:
@@ -272,7 +420,24 @@ class App:
             w.user32.AllowSetForegroundWindow(0xFFFFFFFF)
             self.link.send({"show": page})
         elif self._settings is None or self._settings.poll() is not None:
-            self._settings = process.spawn("settings", env={**self.link.env, "OPENDIVE_PAGE": page})
+            w.user32.AllowSetForegroundWindow(0xFFFFFFFF)
+            self._settings = process.spawn("settings", env={**self.link.env, "OPENDIVE_PAGE": page, **self._window_env})
+
+    def check_window(self) -> None:
+        """The window is what people look for when they open OpenDive: if it could not start, try once more, then say so."""
+        p = self._settings
+        if p is None or self.link.connected or p.poll() in (None, 0):
+            return
+        self._settings = None
+        log.warning("the window ended with code %s", p.returncode)
+        if not self._window_env:
+            self._window_env = {"QT_OPENGL": "software", "QT_QUICK_BACKEND": "software"}
+            return self.open_window()
+        self._window_env = {}
+        threading.Thread(target=process.error_box, daemon=True, args=(
+            "OpenDive is running (see the orb at the top of your screen), but its window could not be opened.\n\n"
+            "Please run \"Install OpenDive.cmd\" again. If that does not help, send this file along:\n"
+            f"{process.log_path().with_name('window.log')}",)).start()
 
     def calibrate(self, then=None) -> None:
         r = self.backend.capture.region
@@ -316,6 +481,7 @@ class App:
             if model != b.active_model() and diff & {"action_model", "gemini_action_model"}:
                 b.set_model(model, persist=False)
             privacy.names = list(new.private_apps)
+            b.cfg.daily_limit_usd, b.cfg.allow_commands = new.daily_limit_usd, new.allow_commands
             b.cfg.models, b.cfg.gemini_models = new.models, new.gemini_models
             if diff - LIVE_KEYS:
                 log.info("settings changed (%s): restarting when idle", ", ".join(sorted(diff - LIVE_KEYS)))
@@ -323,9 +489,13 @@ class App:
         if self._restart and time.monotonic() - self._changed_at > 2.5 and not self.busy():
             self.loop.quit()
 
-    def busy(self) -> bool:
+    def working(self) -> bool:
         b = self.backend
-        return b.engine.busy or b.gate.waiting or (b.runner is not None and b.runner.busy) or self.overlay._text_win is not None
+        return bool(b.engine.busy or b.runner is not None and b.runner.busy)
+
+    def busy(self) -> bool:
+        return (self.working() or self.backend.gate.waiting or self.overlay._text_win is not None
+                or self.dictation is not None and self.dictation.active)
 
     def check_monitors(self) -> None:
         now = w.monitors()
@@ -351,6 +521,8 @@ class App:
             self.tray.remove()
             self.resume = self.backend.active
             self.link.close(restarting=self._restart)
+            self.spend.meter(self.backend.costs.usd)
+            self.spend.save()
             self.backend.shutdown()
             self.overlay.close()
         return self._restart
@@ -359,6 +531,9 @@ class App:
 def run_gui(cfg: Config, text_only: bool, dry_run: bool, calibrate_only: bool = False, background: bool = False) -> int:
     from .link import ENV
 
+    log.info("OpenDive for Windows, version %s", process.VERSION)
+    process.adopt_autostart()
+    cfg = apply_cost_mode(cfg)
     restarted = ENV in os.environ                 # the window is still open and waits for us
     resume = os.environ.pop("OPENDIVE_RESUME", "") == "1"
     try:

@@ -14,6 +14,8 @@ from . import win32 as w
 log = logging.getLogger("opendive.windows")
 
 APP_ID = "OpenDive.OpenDive"
+VERSION = 5                                    # goes up with every download; shown in the window
+VERSION_PROP = "OpenDiveVersion"               # on the hidden main window; versions before 5 have none
 MAIN_TITLE = "OpenDiveMain"                    # title of the hidden main window (see overlay.UiLoop)
 WM_SHOW = w.WM_APP + 2                         # posted by a second launch: "wake up and listen"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -58,9 +60,32 @@ def error_box(text: str) -> None:
 
 # ---- one OpenDive per user session
 
+def main_window():
+    from .overlay import CLASS_NAME
+
+    return w.user32.FindWindowExW(None, None, CLASS_NAME, MAIN_TITLE)
+
+
+def replace_old(hwnd) -> bool:
+    """An older OpenDive is running, maybe from another folder. It would answer instead of this one: end it."""
+    pid = w.window_pid(hwnd)
+    if not pid or pid == os.getpid():
+        return False
+    h = w.kernel32.OpenProcess(0x1, False, pid)               # PROCESS_TERMINATE
+    if not h:
+        error_box("An older OpenDive is still running and cannot be closed. Please end it in the Task Manager, then start "
+                  "OpenDive again.")
+        return True
+    log.info("ending the older OpenDive (process %s)", pid)
+    w.kernel32.TerminateProcess(h, 0)
+    w.kernel32.CloseHandle(h)
+    return True
+
+
 def acquire_single_instance() -> bool:
     """False if OpenDive already runs (it has been asked to show itself then)."""
     global _mutex
+    replaced = False
     deadline = time.monotonic() + (12 if os.environ.pop(RESTART_ENV, "") else 0)
     while True:
         h = w.kernel32.CreateMutexW(None, False, "Local\\OpenDive")
@@ -68,12 +93,16 @@ def acquire_single_instance() -> bool:
             _mutex = h
             return True
         w.kernel32.CloseHandle(h)
+        hwnd = main_window()
+        if hwnd and (w.user32.GetPropW(hwnd, VERSION_PROP) or 0) < VERSION and not replaced:
+            replaced = replace_old(hwnd)
+            deadline = time.monotonic() + 8
         if time.monotonic() >= deadline:
             break
         time.sleep(0.2)
-    from .overlay import CLASS_NAME
-
-    hwnd = w.user32.FindWindowExW(None, None, CLASS_NAME, MAIN_TITLE)
+    hwnd = main_window()
+    if hwnd and replaced and (w.user32.GetPropW(hwnd, VERSION_PROP) or 0) < VERSION:
+        return False                             # could not be ended, the user has been told; it would only start listening
     if hwnd:
         w.user32.PostMessageW(hwnd, WM_SHOW, 0, 0)
     else:                                        # still in the first-run setup: show that window
@@ -102,8 +131,17 @@ def pythonw() -> str:
 def spawn(*args: str, env: dict | None = None, wait: bool = False) -> subprocess.Popen:
     """Start `opendive <args>` as its own process, without a console window."""
     cmd = [pythonw(), "-m", "opendive", *args]
-    return subprocess.Popen(cmd, env={**os.environ, **(env or {})}, creationflags=0x08000000 | (0 if wait else 0x00000200),
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    try:                                         # what a window says when it cannot start must not get lost
+        out = open(log_path().with_name("window.log"), "wb") if args[:1] == ("settings",) else subprocess.DEVNULL
+    except OSError:
+        out = subprocess.DEVNULL
+    try:
+        return subprocess.Popen(cmd, env={**os.environ, **(env or {})},
+                                creationflags=0x08000000 | (0 if wait else 0x00000200),
+                                stdin=subprocess.DEVNULL, stdout=out, stderr=out, close_fds=True)
+    finally:
+        if out is not subprocess.DEVNULL:
+            out.close()
 
 
 def restart(env: dict | None = None) -> None:
@@ -130,6 +168,19 @@ def get_autostart() -> bool:
             return bool(winreg.QueryValueEx(k, "OpenDive")[0])
     except (ImportError, OSError):
         return False
+
+
+def adopt_autostart() -> None:
+    """Start with Windows is on, but would start an older copy in another folder: point it here."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            now = winreg.QueryValueEx(k, "OpenDive")[0]
+        if now.lower() != autostart_command().lower():
+            set_autostart(True)
+    except (ImportError, OSError):
+        pass
 
 
 def set_autostart(on: bool) -> None:

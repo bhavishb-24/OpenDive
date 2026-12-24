@@ -32,10 +32,12 @@ class Planner:
         self._lock = threading.RLock()
         self.routines: list[dict] = []
         self.reminders: list[dict] = []
+        self.notes: list[dict] = []              # what the user asked OpenDive to remember
         try:
             d = json.loads(path.read_text(encoding="utf-8"))
             self.routines = [r for r in d["routines"] if r["id"] and r["name"] and r["steps"]]
             self.reminders = [r for r in d["reminders"] if r["id"] and dt.datetime.fromisoformat(r["at"])]
+            self.notes = [n for n in d.get("notes", []) if n["id"] and n["text"]]
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError) as e:
@@ -48,7 +50,7 @@ class Planner:
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"routines": self.routines, "reminders": self.reminders}, ensure_ascii=False, indent=1),
+        tmp.write_text(json.dumps({"routines": self.routines, "reminders": self.reminders, "notes": self.notes}, ensure_ascii=False, indent=1),
                        encoding="utf-8")
         os.replace(tmp, self.path)
         if self.on_change:
@@ -80,10 +82,11 @@ class Planner:
 
     def delete(self, item_id: str) -> bool:
         with self._lock:
-            n = len(self.routines) + len(self.reminders)
+            n = len(self.routines) + len(self.reminders) + len(self.notes)
+            self.notes = [r for r in self.notes if r["id"] != item_id]
             self.routines = [r for r in self.routines if r["id"] != item_id]
             self.reminders = [r for r in self.reminders if r["id"] != item_id]
-            gone = len(self.routines) + len(self.reminders) < n
+            gone = len(self.routines) + len(self.reminders) + len(self.notes) < n
             if gone:
                 self._save()
             return gone
@@ -110,6 +113,21 @@ class Planner:
             self.reminders = sorted([*self.reminders, r], key=lambda x: x["at"])[:200]
             self._save()
             return dict(r)
+
+    # -- memory
+    def remember(self, text: str) -> dict:
+        text = " ".join(text.split())[:300]
+        if not text:
+            raise ValueError("what should be remembered?")
+        with self._lock:
+            old = next((n for n in self.notes if _norm(n["text"]) == _norm(text)), None)
+            if old is None:
+                if len(self.notes) >= 100:
+                    raise ValueError("the memory is full; delete something first")
+                old = {"id": secrets.token_hex(4), "text": text}
+                self.notes.append(old)
+                self._save()
+            return dict(old)
 
     # -- clock
     def due(self, now: dt.datetime | None = None) -> list[tuple[str, dict]]:

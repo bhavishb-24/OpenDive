@@ -15,6 +15,7 @@ skia-python>=87.6; sys_platform == "win32"
 comtypes>=1.4; sys_platform == "win32"
 PySide6-Essentials>=6.6; sys_platform == "win32"
 mcp>=2.4,<3; sys_platform == "win32"          # connected apps
+pypdf>=5; sys_platform == "win32"              # reading PDFs
 
 # ---- OPTIONAL (install.sh installs each separately and continues if one fails; OpenDive falls back) ----
 # skia-python>=87.6            # Skydive-size overlay, animations and the app icon (apt: libegl1); fallback: cairo overlay

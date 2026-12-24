@@ -22,6 +22,8 @@ def headline(state: dict) -> tuple[str, str, bool]:
     status = state.get("status")
     if state.get("active") and status == bus.CONNECTING:
         return "Connecting…", "This can take up to 15 seconds.", True
+    if state.get("active") and state.get("voice") == "press":
+        return "Listening", "Say what you want done. OpenDive starts when you pause.", True
     if state.get("active"):
         return "Listening", "Say what you want done. Everything you say goes to OpenAI until you stop.", True
     return "Ready", hint, False
@@ -137,8 +139,9 @@ class Home(QWidget):
         title, sub, on = headline(self.state)
         self.title.setText(title)
         self.sub.setText(sub)
-        self.talk.setText("Stop listening" if on else "Start talking")
+        self.talk.setText(("Done talking" if self.state.get("voice") == "press" else "Stop listening") if on else "Start talking")
         self.talk.setEnabled(bool(self.state))
         self.stop.setVisible(bool(self.state.get("busy")))
         self.send_btn.setEnabled(bool(self.state) and bool(self.edit.text().strip()))
-        self.cost.setText(self.state.get("cost") or "")
+        today, month = self.state.get("spent") or (0, 0)
+        self.cost.setText(f"Today ${today:.2f} · this month ${month:.2f}" if self.state.get("spent") else "")

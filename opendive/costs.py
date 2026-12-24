@@ -31,6 +31,7 @@ class CostMeter:
         self.cached_tokens = 0
         self.output_tokens = 0
         self.cache_write_tokens = 0
+        self.extra_usd = 0.0                # priced per call or minute: transcription, web search
         self._frozen_backend = 0.0          # USD of tokens billed at earlier (model) prices
         self._tok_base = (0, 0, 0, 0)       # token counters when the current prices took effect
 
@@ -76,6 +77,10 @@ class CostMeter:
             if paused is not None:
                 self.live_paused = float(paused)
 
+    def add_extra(self, usd: float) -> None:
+        with self._lock:
+            self.extra_usd += usd
+
     def video_on(self, on: bool) -> None:
         with self._lock:
             now = time.monotonic()
@@ -106,7 +111,7 @@ class CostMeter:
             else:
                 live = self.live_seconds / 60.0 * self.audio_per_min
             vid = self.video_seconds + ((time.monotonic() - self._video_since) if self._video_since else 0.0)
-            return backend + live + vid / 60.0 * self.video_per_min
+            return backend + live + vid / 60.0 * self.video_per_min + self.extra_usd
 
     def label(self) -> str:
         if self.unpriced:

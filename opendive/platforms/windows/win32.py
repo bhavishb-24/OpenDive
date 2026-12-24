@@ -199,6 +199,16 @@ if IS_WINDOWS:
     _d(user32, "CallWindowProcW", LRESULT, ctypes.c_void_p, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
     _d(user32, "GetWindowLongW", ctypes.c_long, wt.HWND, ctypes.c_int)
     _d(user32, "GetWindowRgnBox", ctypes.c_int, wt.HWND, ctypes.POINTER(wt.RECT))
+    _d(user32, "MonitorFromWindow", wt.HMONITOR, wt.HWND, wt.DWORD)
+    _d(user32, "SetPropW", wt.BOOL, wt.HWND, wt.LPCWSTR, wt.HANDLE)
+    _d(user32, "GetPropW", wt.HANDLE, wt.HWND, wt.LPCWSTR)
+    _d(user32, "OpenClipboard", wt.BOOL, wt.HWND)
+    _d(user32, "CloseClipboard", wt.BOOL)
+    _d(user32, "EmptyClipboard", wt.BOOL)
+    _d(user32, "RegisterClipboardFormatW", wt.UINT, wt.LPCWSTR)
+    _d(user32, "IsClipboardFormatAvailable", wt.BOOL, wt.UINT)
+    _d(user32, "GetClipboardData", wt.HANDLE, wt.UINT)
+    _d(user32, "SetClipboardData", wt.HANDLE, wt.UINT, wt.HANDLE)
     _d(user32, "LockWorkStation", wt.BOOL)
     _d(user32, "OpenInputDesktop", wt.HANDLE, wt.DWORD, wt.BOOL, wt.DWORD)
     _d(user32, "CloseDesktop", wt.BOOL, wt.HANDLE)
@@ -250,6 +260,11 @@ if IS_WINDOWS:
     _d(kernel32, "GetModuleHandleW", wt.HMODULE, wt.LPCWSTR)
     _d(kernel32, "GetCurrentThreadId", wt.DWORD)
     _d(kernel32, "GetCurrentProcess", wt.HANDLE)
+    _d(kernel32, "GlobalAlloc", wt.HGLOBAL, wt.UINT, ctypes.c_size_t)
+    _d(kernel32, "GlobalLock", wt.LPVOID, wt.HGLOBAL)
+    _d(kernel32, "GlobalUnlock", wt.BOOL, wt.HGLOBAL)
+    _d(kernel32, "GlobalFree", wt.HGLOBAL, wt.HGLOBAL)
+    _d(kernel32, "TerminateProcess", wt.BOOL, wt.HANDLE, wt.UINT)
     _d(kernel32, "OpenProcess", wt.HANDLE, wt.DWORD, wt.BOOL, wt.DWORD)
     _d(kernel32, "CloseHandle", wt.BOOL, wt.HANDLE)
     _d(kernel32, "QueryFullProcessImageNameW", wt.BOOL, wt.HANDLE, wt.DWORD, wt.LPWSTR, P(wt.DWORD))
@@ -333,6 +348,16 @@ def monitors() -> list[Monitor]:
 def primary_monitor() -> Monitor:
     ms = monitors()
     return ms[0] if ms else Monitor(0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1), 1.0, True)
+
+
+def work_area(hwnd) -> tuple[int, int, int, int]:
+    """(x, y, w, h) of the monitor the window is on, without the taskbar."""
+    mi = MONITORINFOEXW()
+    mi.cbSize = ctypes.sizeof(mi)
+    if not user32.GetMonitorInfoW(user32.MonitorFromWindow(hwnd, 2), ctypes.byref(mi)):
+        return virtual_screen()
+    r = mi.rcWork
+    return r.left, r.top, r.right - r.left, r.bottom - r.top
 
 
 def virtual_screen() -> tuple[int, int, int, int]:

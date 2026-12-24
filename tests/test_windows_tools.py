@@ -240,6 +240,7 @@ def make_app(tmp_path, monkeypatch, busy=False, locked=False):
     a.planner = Planner(tmp_path / "p.json")
     a.tell = lambda title, text: a.told.append((title, text))
     a.busy = lambda: busy
+    a.over_limit, a.dictation = lambda: False, None
     a.backend = type("B", (), {"submit_text": lambda _s, t: a.sent.append(t), "stop_or_end": lambda _s: a.sent.append("STOP"),
                                "loop": type("L", (), {"call_later": lambda _s, d, f, *x: f(*x)})()})()
     a.ui = type("U", (), {"toast": lambda _s, t, *x: None})()
@@ -387,11 +388,13 @@ def test_routines_page(qt):
 
 def test_privacy_page_saves(qt, tmp_path):
     from opendive.config import load_config
+    from PySide6.QtWidgets import QLabel
+
     from opendive.platforms.windows.pages import Privacy
     from opendive.platforms.windows.settings_ui import Store
 
     f = tmp_path / "config.toml"
-    p = Privacy(Store(f))
+    p = Privacy(type("Settings", (), {"store": Store(f), "_check": lambda _s, _k: QLabel()})())
     p.name.setText("  My   Bank ")
     p._add()
     p.name.setText("my bank")

@@ -60,9 +60,9 @@ function Find-Python {
 }
 
 function Stop-OpenDive {
-    # Only this copy of OpenDive: its files cannot be replaced while it runs.
+    # Every copy, also an older one from another folder: only one OpenDive can run, and the old one would answer.
     Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe' OR Name = 'python.exe'" |
-        Where-Object { $_.CommandLine -and $_.CommandLine -like "*-m opendive*" -and $_.CommandLine.Contains($Venv) } |
+        Where-Object { $_.CommandLine -and $_.CommandLine -like "*-m opendive*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
@@ -125,7 +125,18 @@ try {
         $s.Description = "Your computer, by voice"
         $s.Save()
     }
-    if ($Autostart) {
+    # Pinned to the taskbar or started with Windows from an older folder: use this copy from now on
+    $pinned = Join-Path $env:APPDATA "Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+    foreach ($file in Get-ChildItem $pinned -Filter "*.lnk" -ErrorAction SilentlyContinue) {
+        $s = $shell.CreateShortcut($file.FullName)
+        if ($s.Arguments -like "-m opendive*" -and $s.TargetPath -ne $VenvPythonW) {
+            $s.TargetPath = $VenvPythonW
+            $s.WorkingDirectory = $App
+            $s.IconLocation = Join-Path $App "opendive\platforms\windows\opendive.ico"
+            $s.Save()
+        }
+    }
+    if ($Autostart -or (Get-ItemProperty -Path $RunKey -Name "OpenDive" -ErrorAction SilentlyContinue)) {
         Set-ItemProperty -Path $RunKey -Name "OpenDive" -Value "`"$VenvPythonW`" -m opendive --background"
     }
 

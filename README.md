@@ -32,8 +32,8 @@ While it works, your mouse pointer is hidden and OpenDive's own cursor shows wha
 where you left it. Move the mouse to take over at any moment.
 
 **To quit**, close the window, or right-click the orb or the icon next to the clock and choose *Quit OpenDive*. Settings
-are in the window. To update, download the new version over the old folder and
-run the installer again. To remove it, run `install.ps1 -Uninstall`.
+are in the window. To update, download the new version and run its
+installer; it stops and replaces the old one, whatever folder that is in. To remove it, run `install.ps1 -Uninstall`.
 
 Voice and actions are billed to **your** OpenAI account; the pill shows the running cost. OpenDive acts right away
 and **does not ask again before sending, paying or deleting**. Windows does not let it click in programs that run as
@@ -42,7 +42,11 @@ administrator or in permission prompts.
 **More than clicking.** In OpenDive's window: *Apps* connects Notion, Todoist, Linear, GitHub or, through Zapier, Gmail, Google
 Calendar and Slack, so OpenDive works in them directly (there it asks before it changes something). *Routines* are several steps
 under one name: "when I say start work, open Outlook and Slack". "Remind me in 20 minutes to ..." works too. *Privacy* lists
-the apps OpenDive must never see. More: [`opendive/platforms/windows/README.md`](opendive/platforms/windows/README.md).
+the apps OpenDive must never see. OpenDive also reads documents and web pages, looks things up, writes files and, after you
+click Yes, runs a PowerShell command.
+
+**Cheaper.** *Cost* in the window has three modes. "Balanced" is the default. "Lowest cost" listens to one request per press
+instead of holding a conversation. You can set a daily limit there. More: [`opendive/platforms/windows/README.md`](opendive/platforms/windows/README.md).
 
 The rest of this page describes the Linux version; the parts about models, speed, guide mode and settings apply to both.
 
