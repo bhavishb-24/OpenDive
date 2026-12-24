@@ -27,11 +27,14 @@ test = ["pytest>=7"]
 opendive = "opendive.main:main"
 
 [tool.setuptools]
-packages = ["opendive"]
+packages = ["opendive", "opendive.platforms", "opendive.platforms.linux", "opendive.platforms.windows", "opendive.platforms.macos"]
 include-package-data = true
 
 [tool.setuptools.package-data]
 opendive = ["data/fonts/*.ttf", "data/fonts/*.txt"]
+"opendive.platforms.linux" = ["README.md"]
+"opendive.platforms.windows" = ["README.md"]
+"opendive.platforms.macos" = ["README.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
