@@ -56,7 +56,7 @@ class Backend:
             try:
                 from .cursor import make_cursor_backend
 
-                ib, snapback = make_cursor_backend(cfg.cursor_mode, cfg.cursor_fallback_apps)
+                ib, snapback = make_cursor_backend(cfg.cursor_mode, cfg.cursor_fallback_apps, cfg.wayland_input)
             except Exception as e:
                 log.warning("cursor backend failed (%s); using the shared pointer", e)
                 ib = make_input_backend("auto")
@@ -697,10 +697,30 @@ def run_gui(cfg: Config, text_only: bool, dry_run: bool, calibrate_only: bool = 
     bindings = {cfg.hotkey: backend.toggle_session, cfg.text_hotkey: ui.open_text_input}
     if cfg.palette_hotkey and cfg.palette_hotkey not in bindings:
         bindings[cfg.palette_hotkey] = ui.open_palette
-    hk = HotkeyManager(
-        bindings,
-        on_double_esc=backend.stop_or_end, injected_recently=backend.inp.injected_recently)
-    hk.start()
+    from .platforms.linux.wayland import is_wayland
+
+    hk = None
+    if is_wayland():
+        # v0.4: XGrabKey/RECORD can't see native Wayland keys -> GlobalShortcuts portal, else `opendive ctl ...`
+        try:
+            from .platforms.linux.portal import PortalHotkeys
+            from .platforms.linux.wayland import portal_versions
+
+            if portal_versions().get("GlobalShortcuts", 0):
+                hk = PortalHotkeys(bindings)
+                threading.Thread(target=hk.start, name="opendive-shortcuts", daemon=True).start()
+        except Exception as e:
+            log.info("GlobalShortcuts portal unavailable (%s); bind `opendive ctl toggle|palette` in your desktop", e)
+    else:
+        hk = HotkeyManager(
+            bindings,
+            on_double_esc=backend.stop_or_end, injected_recently=backend.inp.injected_recently)
+        hk.start()
+    from .ctl import CtlServer
+
+    ctl = CtlServer({"toggle": backend.toggle_session, "palette": palette.toggle, "text": overlay.open_text_input,
+                     "stop": backend.stop_or_end}, dispatch=lambda fn: GLib.idle_add(lambda: (fn(), False)[1]))
+    ctl.start()
     _make_tray(backend, ui, do_calibrate)
 
     if calibrate_only:
@@ -717,7 +737,9 @@ def run_gui(cfg: Config, text_only: bool, dry_run: bool, calibrate_only: bool = 
     signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
     GLib.timeout_add(250, lambda: True)   # let Python see SIGINT
     Gtk.main()
-    hk.stop()
+    if hk is not None:
+        hk.stop()
+    ctl.stop()
     backend.shutdown()
     return 0
 
@@ -918,10 +940,20 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
 
     print(f"OpenDive {__version__} doctor")
     check("Python >= 3.10", sys.version_info >= (3, 10), "install python3.10+")
-    check("DISPLAY set", bool(os.environ.get("DISPLAY")), "run inside an X11 desktop session")
+    from .platforms.linux.wayland import doctor_lines, is_wayland
+
     st = os.environ.get("XDG_SESSION_TYPE", "")
-    check(f"X11 session (XDG_SESSION_TYPE={st or '?'})", st in ("x11", ""),
-          "log out and pick an Xorg session at the login screen (Xubuntu/XFCE is X11 by default)")
+    if is_wayland():
+        print("  -- Wayland")
+        for label, good, hint in doctor_lines(cfg):
+            if good is None:
+                info(label, hint) if hint else print(f"  [..] {label}")
+            else:
+                check(label, good, hint)
+        print("  -- general")
+    else:
+        check("DISPLAY set", bool(os.environ.get("DISPLAY")), "run inside a desktop session")
+        info("session", f"X11 (XDG_SESSION_TYPE={st or '?'})")
     # ---- desktop / window manager / compositor
     from .desktop import compositor_advice, detect, enable_xfwm4_compositing
 
@@ -1101,7 +1133,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="opendive", description="OpenDive - voice/text computer use for Ubuntu X11")
     ap.add_argument("command", nargs="?", default="run",
                     choices=["run", "calibrate", "doctor", "icon", "init-config", "version", "preview", "settings",
-                             "migrate-config", "cleanup"])
+                             "migrate-config", "cleanup", "ctl"])
     ap.add_argument("target", nargs="?", help="output dir for `icon` / `preview`")
     ap.add_argument("--text", action="store_true", help="text-only mode (no microphone, no GPT-Live)")
     ap.add_argument("--console", action="store_true", help="no overlay; read requests from stdin (implies --text)")
@@ -1148,6 +1180,17 @@ def main(argv: list[str] | None = None) -> int:
         added = migrate_config()
         print("added: " + (", ".join(added) if added else "nothing (config already has the v0.3 keys)"))
         return 0
+    if args.command == "ctl":
+        from .ctl import COMMANDS, send
+
+        cmd = args.target or "toggle"
+        if cmd not in COMMANDS:
+            print(f"usage: opendive ctl {{{'|'.join(COMMANDS)}}}", file=sys.stderr)
+            return 2
+        if not send(cmd):
+            print("OpenDive is not running", file=sys.stderr)
+            return 1
+        return 0
     if args.command == "cleanup":
         from .cursor import remove_stale_masters
 
@@ -1173,7 +1216,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"(settings previews skipped: {e})", file=sys.stderr)
         return 0
     missing_key = (cfg.provider == "gemini" and not cfg.gemini_api_key) or (cfg.provider == "openai" and not cfg.api_key)
-    if missing_key and os.environ.get("DISPLAY") and not args.console:
+    if missing_key and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and not args.console:
         try:                                     # first run without a key: open the setup window instead of failing
             from .settings_app import run_settings
 
@@ -1191,9 +1234,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No OpenAI API key. export OPENAI_API_KEY=sk-..., run `opendive settings`, or edit {config_path()}",
               file=sys.stderr)
         return 2
-    if not os.environ.get("DISPLAY"):
-        print("DISPLAY is not set: OpenDive needs an X11 desktop session.", file=sys.stderr)
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        print("No desktop session found (DISPLAY / WAYLAND_DISPLAY unset).", file=sys.stderr)
         return 2
+    from .platforms.linux.wayland import wants_xwayland_overlay
+
+    if wants_xwayland_overlay(pref=cfg.wayland_overlay) and os.environ.get("DISPLAY"):
+        # v0.4: GNOME Wayland has no layer-shell: the overlay windows run under XWayland (capture, input and
+        # hotkeys still go through the portals, chosen by XDG_SESSION_TYPE)
+        os.environ["GDK_BACKEND"] = "x11"
     if args.console:
         return run_console(cfg, True, args.dry_run)
     try:

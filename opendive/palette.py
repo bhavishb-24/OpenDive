@@ -137,8 +137,8 @@ def x11_activate(wid: int, timestamp: int = 0) -> None:
 
 
 def default_focus_keeper() -> FocusKeeper:
-    if os.environ.get("XDG_SESSION_TYPE") == "wayland" and os.environ.get("GDK_BACKEND") != "x11":
-        return FocusKeeper()
+    if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        return FocusKeeper()          # even under XWayland: X11 only knows X clients, the compositor restores focus
     return FocusKeeper(x11_active_window, x11_activate)
 
 

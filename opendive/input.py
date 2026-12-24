@@ -221,6 +221,13 @@ class DryRunBackend:
 def make_backend(prefer: str = "auto"):
     if prefer == "dry-run":
         return DryRunBackend()
+    from .platforms.linux.wayland import is_wayland
+
+    if prefer in ("portal", "uinput") or (prefer == "auto" and is_wayland()):
+        # v0.4 Wayland: RemoteDesktop portal, else /dev/uinput (X11 sessions never take this branch)
+        from .platforms.linux.portal import make_wayland_input
+
+        return make_wayland_input("auto" if prefer == "auto" else prefer)
     if prefer in ("auto", "xtest"):
         try:
             return XTestBackend()

@@ -245,6 +245,13 @@ def _xlib_root_region() -> Region:
 
 
 def make_backend(kind: str = "auto", monitor: int = 0, fps: int = 10):
+    from .platforms.linux.wayland import is_wayland
+
+    if kind in ("auto", "portal", "pipewire") and (kind != "auto" or is_wayland()):
+        # v0.4 Wayland: ScreenCast portal + PipeWire (X11 sessions never take this branch)
+        from .platforms.linux.portal import PortalCapture
+
+        return PortalCapture()
     if kind in ("auto", "mss"):
         try:
             return _MssBackend(monitor)

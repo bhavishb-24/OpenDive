@@ -125,7 +125,13 @@ class Overlay:
 
         screen = Gdk.Screen.get_default()
         self.screen = screen
-        self.win = Gtk.Window(type=Gtk.WindowType.POPUP)   # override-redirect: above normal windows, no WM frame/shadow
+        from .platforms.linux.wayland import apply_layer_shell, layer_shell_usable
+
+        self.layer_shell = layer_shell_usable()            # v0.4: native Wayland (wlroots / KDE); False on X11
+        # X11: override-redirect POPUP above normal windows, no WM frame/shadow. Layer-shell needs a toplevel.
+        self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL if self.layer_shell else Gtk.WindowType.POPUP)
+        if self.layer_shell:
+            self.layer_shell = apply_layer_shell(self.win)
         self.win.set_app_paintable(True)
         visual = screen.get_rgba_visual()
         self.composited = bool(visual is not None and screen.is_composited())
