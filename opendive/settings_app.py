@@ -1176,8 +1176,8 @@ def run_settings(onboarding: bool = False) -> int:
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gtk
 
-    if not os.environ.get("DISPLAY"):
-        print("opendive settings needs an X11 desktop session", file=sys.stderr)
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        print("opendive settings needs a desktop session", file=sys.stderr)
         return 2
     from gi.repository import GLib
 

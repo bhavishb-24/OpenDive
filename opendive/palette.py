@@ -172,7 +172,8 @@ class CommandPalette:
     WIDTH = 620
 
     def __init__(self, on_submit: Callable[[str], None], skills: Callable[[], list[str]] | None = None,
-                 focus: FocusKeeper | None = None, offscreen: bool = False, history_file: Path | None = None):
+                 focus: FocusKeeper | None = None, offscreen: bool = False, history_file: Path | None = None,
+                 submit_delay_ms: int = 120):
         import gi
 
         gi.require_version("Gtk", "3.0")
@@ -191,6 +192,9 @@ class CommandPalette:
         self.focus = focus if focus is not None else (FocusKeeper() if offscreen else default_focus_keeper())
         self.offscreen = offscreen
         self.history_file = history_file
+        # the window manager needs a moment to re-focus the previous window: instant fast-path commands
+        # ("press enter") must not land before it does
+        self.submit_delay_ms = submit_delay_ms
         self.win = None
         self.entry = None
         self.listbox = None
@@ -378,10 +382,17 @@ class CommandPalette:
             return
         self.close("submit")
         add_history(text, self.history_file)
-        try:
-            self.on_submit(text)
-        except Exception:
-            log.exception("palette submit failed")
+
+        def send():
+            try:
+                self.on_submit(text)
+            except Exception:
+                log.exception("palette submit failed")
+            return False
+        if self.submit_delay_ms > 0 and not self.offscreen:
+            self.GLib.timeout_add(self.submit_delay_ms, send)
+        else:
+            send()
 
     def close(self, reason: str = "", restore: bool = True) -> None:
         w, self.win = self.win, None

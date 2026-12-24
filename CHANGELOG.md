@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.4.0 — 2026-12-23
+
+### Live plan in the pill
+- New `update_plan` function tool (strict schema, ≤ 6 steps of ≤ 6 words) for OpenAI and Gemini action models;
+  the prompt asks for it only on tasks of 3+ steps. `plan.py` normalises it (one active step, capped labels).
+- The pill grows a small white checklist under it (≤ 4 visible rows, keeps the active row in view, "…" for hidden
+  rows): pulsing Ember dot = current, Ember check + faded label = done, red ✕ = failed; it collapses 1.3 s after
+  the task ends. One cached sprite; the dot pulses on 8 quantised phases at ≤ 10 fps, with no frames otherwise.
+- Teach-mode replays show the skill's step names. Fast-path commands never show a plan. `live_plan = false` removes
+  the tool and the prompt section.
+
+### Teach mode (`teach.py`)
+- "watch me" / "teach: <name>" → demonstrate → "done, call it <name>" (or "done" then "call it …"); "cancel the
+  recording"; "do <name>"; "list my skills"; "delete skill <name>". Typed, spoken and early-start paths all go
+  through one hook (`IntentRunner.intercept` + `Backend.handle_command`) with de-duplication.
+- Recording (X11 RECORD, passive): clicks (double clicks merged), typing (merged, BackSpace edits it), shortcuts,
+  scrolls; per click the AT-SPI name/role, OCR text (tesseract, only when the element has no name), a 120×56 image
+  crop with the click offset, and the window's app name; plus a low-res screenshot every 2 s. Ignores OpenDive's own
+  overlay, palette, text box and hotkeys. Model tasks are refused while recording, so narrating doesn't trigger
+  actions. Pill shows "Recording…" (Ember dot + deep-Ember text) and stays that way until you stop.
+- Replay re-grounds every click: AT-SPI name (+ role) → OCR/marks text → OpenCV template match (≥ 0.85) → action
+  model with the recorded description (confirm_clicks on). Recorded coordinates are used only to break ties between
+  equal matches, never as a click target. Steps retry for ~1.4 s while windows load; stop/double-Esc cancel it.
+- Settings → Skills page (list + delete); skills also appear in the command palette.
+
+### Command palette (`palette.py`)
+- Super+Space (configurable `palette_hotkey`), tray and pill menu item, `opendive ctl palette`. Centred, Ember glass
+  card, recent commands (`~/.config/opendive/history.json`) + skills, ↑↓ / Enter / Esc.
+- Focus: remembers `_NET_ACTIVE_WINDOW` before opening, takes focus only while open (server-time present for xfwm4),
+  and on Enter/Esc destroys itself and re-activates that window (EWMH pager-source request) *before* the text is
+  submitted. Clicking elsewhere closes it without stealing focus back. GTK test covers Esc, Enter, arrow+Enter and
+  focus-out.
+
+### Daily spend cap (`spend.py`)
+- `daily_spend_cap_usd` (default 2.00, 0 = off) and `daily_token_cap` (Gemini without prices). Today's spend is stored
+  in `~/.config/opendive/usage.json` (atomic writes, resets at local midnight) from the session CostMeter's growth,
+  checked every 5 s. 80% → one bubble per day; 100% → running task stopped, live session ended, new sessions and model
+  tasks refused with a clear bubble. A cap raised in Settings is picked up within 5 s.
+- Settings → General → Daily spend: today's spend with a progress bar (amber ≥ 80%, red at the cap).
+
+### Settings app
+- Light / Dark / System themes (`settings_theme`); System follows GTK prefer-dark, a `*dark*` GTK/XFCE theme or GNOME's
+  color-scheme, and live theme-name changes. CSS is generated from two palettes; `CONTRAST_PAIRS` (23 pairs × 2
+  themes) are asserted ≥ WCAG AA in tests.
+- Contrast fixes: muted text #8A8A90 (3.2:1) → #5E5E64 (5.9:1); white on Ember selection (2.9:1) → white on #C4401F
+  (5.1:1); entry/button/switch boundaries ≥ 3:1; placeholders, disabled text, badges, segmented controls, sidebar,
+  scale/levelbar/progress styled for both themes. Class selectors were losing to the label colour rule
+  (specificity), so descriptions now really render muted.
+- Design fixes: title-only rows aligned with their control; mic level bar no longer a tall box; doctor log has a
+  hint; file paths shown with `~`; About says GPL-3.0 (was MIT); cursor picker lists Snap-back (default) first and
+  calls MPX experimental.
+- "Recommended" badge for gpt-6.1-terra (settings picker + badge, tray and pill menus via `config.picker_label`).
+- `render_settings_previews` renders every page in both themes.
+
+### Wayland (`platforms/linux/wayland.py`, `portal.py`)
+- Auto-selected by `XDG_SESSION_TYPE=wayland`; X11 code paths are unchanged (guarded by `is_wayland()`).
+- ScreenCast + RemoteDesktop portal client over Gio D-Bus (predicted Request paths, Response handling, single-use
+  restore tokens persisted with mode 600), PipeWire capture through GStreamer `pipewiresrc` → appsink (BGRx, last frame
+  kept), RemoteDesktop pointer/button/axis/keysym input, uinput fallback (python-evdev, US layout), GlobalShortcuts
+  portal hotkeys, gtk-layer-shell overlay (wlroots/KDE), XWayland overlay on GNOME (`GDK_BACKEND=x11`).
+- `opendive doctor` Wayland section with per-piece status and install/permission hints.
+- `opendive ctl toggle|palette|text|stop` (Unix socket in `$XDG_RUNTIME_DIR`) for desktops without GlobalShortcuts.
+
+### Other
+- Version 0.4.0. `install.sh`: Wayland packages (`--wayland`, or automatic in a Wayland session) are optional
+  (warn-and-continue); config migration adds only the v0.4 keys.
+- Fixed: the cost pill sprite cache ignored its position, so it could be drawn at a stale spot when the layout
+  moved (now visible with the plan).
+
 ## 0.3.0 — 2026-12-23
 
 ### Speed

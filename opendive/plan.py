@@ -95,6 +95,8 @@ class Plan:
         """Replay helper: mark step `index` done/failed and activate the next."""
         if 0 <= index < len(self.steps):
             self.steps[index].status = "done" if ok else "failed"
+            if not ok:
+                return                         # a failed step stops the run: later steps stay pending
             for s in self.steps[index + 1:]:
                 if s.status == "pending":
                     s.status = "active"

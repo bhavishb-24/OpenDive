@@ -241,3 +241,53 @@ def _scene_at(status, w, scale, T):
     sc = _new_scene(status, w, scale)
     sc.frame(T - 2)
     return sc
+
+
+def render_v04_previews(out_dir: str | Path) -> list[Path]:
+    """v0.4 states: live plan under the pill; teach-mode Recording pill; spend-cap warning / pause."""
+    from .plan import Plan
+
+    out = Path(out_dir)
+    W, H, S, T = 1280, 720, 2.0, 1000.0
+    paths: list[Path] = []
+
+    # live plan: two steps done, one active (pulsing dot), one pending; a 5th step scrolled out of view
+    sc = _new_scene(bus.WORKING, W, S)
+    sc.frame(T - 3)
+    p = Plan.from_labels(["Open Firefox", "Search YouTube for lofi", "Open the first video", "Turn on captions",
+                          "Go fullscreen"])
+    p.advance(0)
+    p.advance(1)
+    sc.set_plan(p, T - 2)
+    sc.frame(T - 1)
+    img = _render_scene(sc, T + 0.4, W, H, S)
+    paths.append(_save(_crop(img, S, W / 2 - 170, 0, 340, 230), out / "pill-live-plan@2x.png"))
+
+    # failed step variant
+    sc = _new_scene(bus.WORKING, W, S, show_cost=False)
+    sc.frame(T - 3)
+    p = Plan.from_labels(["Open Settings", "Find Wi-Fi", "Join HomeNet"])
+    p.advance(0)
+    p.advance(1, ok=False)
+    p.finish("failed")
+    sc.set_plan(p, T - 2)
+    img2 = _render_scene(sc, T - 1.5, W, H, S)
+    paths.append(_save(_crop(img2, S, W / 2 - 150, 0, 300, 190), out / "pill-live-plan-failed@2x.png"))
+
+    # teach mode + spend cap, side by side
+    left = _new_scene(bus.RECORDING, W, S)
+    left.frame(T - 2)
+    left.add_bubble("Recording - show me the task, then say “done, call it …”.", T - 1, "toast", final=True)
+    a = _crop(_render_scene(left, T, W, H, S), S, W / 2 - 280, 0, 560, 200)
+    right = _new_scene(bus.WORKING, W, S, cost="Session cost · $1.62")
+    right.frame(T - 2)
+    right.add_bubble("Heads-up: $1.62 of $2.00 today - 80% of your daily cap.", T - 1, "toast", final=True)
+    b = _crop(_render_scene(right, T, W, H, S), S, W / 2 - 280, 0, 560, 200)
+    third = _new_scene(bus.PAUSED, W, S, cost="Session cost · $2.00")
+    third.frame(T - 2)
+    third.add_bubble("Daily cap reached ($2.00 of $2.00). Paused until midnight - raise it in Settings → General.",
+                     T - 1, "toast", final=True)
+    c = _crop(_render_scene(third, T, W, H, S), S, W / 2 - 280, 0, 560, 200)
+    gap = np.full((a.shape[0], 12, 3), 255, np.uint8)
+    paths.append(_save(np.concatenate([a, gap, b, gap, c], axis=1), out / "teach-recording-and-spend-cap@2x.png"))
+    return paths

@@ -161,5 +161,4 @@ class SpendTracker:
 
     def refusal(self) -> str:
         st = self.status()
-        return (f"Daily spend cap reached ({st.text}). OpenDive is paused until midnight - raise the cap in "
-                "Settings → General → Daily spend cap to keep going.")
+        return f"Daily cap reached ({st.used_label} of {st.cap_label}). Paused until midnight - raise it in Settings → General."

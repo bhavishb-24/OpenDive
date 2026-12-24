@@ -1178,7 +1178,7 @@ def main(argv: list[str] | None = None) -> int:
         from .config import migrate_config
 
         added = migrate_config()
-        print("added: " + (", ".join(added) if added else "nothing (config already has the v0.3 keys)"))
+        print("added: " + (", ".join(added) if added else "nothing (config already has the current keys)"))
         return 0
     if args.command == "ctl":
         from .ctl import COMMANDS, send
@@ -1206,12 +1206,20 @@ def main(argv: list[str] | None = None) -> int:
         out = Path(args.target or "assets/previews")
         for p in render_previews(out):
             print(p)
+        from .preview import render_v04_previews
+
+        for p in render_v04_previews(out):
+            print(p)
         if os.environ.get("DISPLAY"):
             try:
                 from .settings_app import render_settings_previews
 
                 for p in render_settings_previews(out):
                     print(p)
+                from .palette import render_palette_preview
+
+                print(render_palette_preview(out / "command-palette.png", ["open youtube and search lofi",
+                                             "switch to luna", "summarize this page"], ["morning routine"]))
             except Exception as e:
                 print(f"(settings previews skipped: {e})", file=sys.stderr)
         return 0

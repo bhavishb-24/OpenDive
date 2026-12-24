@@ -136,3 +136,22 @@ Sources: developers.openai.com guides `live`, `voice-webrtc?api=live`, `live-del
   periodic verification grab notices and gating switches itself off.
 - VAAPI: `ffmpeg -vaapi_device /dev/dri/renderD128 ... -c:v h264_vaapi -bf 0 -aud 1 [-async_depth 1]`; not testable
   here (no GPU) - covered by a fake-ffmpeg test and an automatic fallback to x264 ultrafast.
+
+
+## v0.4 additions (Dec 23 2026)
+
+### `update_plan` (our function tool, not an OpenAI/Gemini built-in)
+- Strict function tool `{steps: [{label, status: pending|active|done|failed}]}` appended last to the tool list so
+  earlier cached prefixes stay byte-identical; the instructions gain a short "Live plan" section only when
+  `live_plan = true`. Assumed: models call it unprompted for 3+ step tasks as instructed. If a model never calls it,
+  nothing breaks (no plan is shown).
+
+### xdg-desktop-portal (Wayland)
+- Followed the portal docs (flatpak.github.io/xdg-desktop-portal): Request/Response pattern with predicted request
+  paths; `ScreenCast` v4+ `persist_mode`/`restore_token`; `RemoteDesktop` v2 `SelectDevices` persistence (when input
+  is shared, persistence goes on SelectDevices, not SelectSources); `NotifyPointerMotionAbsolute(o a{sv} u d d)`,
+  `NotifyPointerButton(o a{sv} i u)` with evdev codes, `NotifyPointerAxisDiscrete(o a{sv} u i)`,
+  `NotifyKeyboardKeysym(o a{sv} i u)`; `OpenPipeWireRemote` returns an fd (Gio unix fd list); `GlobalShortcuts`
+  `CreateSession` / `BindShortcuts(o a(sa{sv}) s a{sv})` / `Activated(o s t a{sv})`.
+- Assumed / untested on real hardware: stream coordinates equal screen pixels (no fractional scaling); a single
+  monitor stream (`multiple = false`); GStreamer `pipewiresrc fd=… path=<node>` caps negotiation to BGRx.
