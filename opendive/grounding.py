@@ -26,6 +26,8 @@ from typing import Callable, Iterable
 
 import numpy as np
 
+from . import host
+
 log = logging.getLogger("opendive.grounding")
 
 SNAP_PX = 14                 # max distance for a near-miss snap (screen px)
@@ -95,6 +97,10 @@ _OCR_OK: bool | None = None
 
 def ocr_available() -> bool:
     global _OCR_OK
+    if host.IS_MAC:
+        from .platforms.macos import ocr
+
+        return ocr.available()
     if _OCR_OK is None:
         try:
             import pytesseract  # type: ignore
@@ -139,6 +145,12 @@ def detect_ocr(rgb: np.ndarray, offset=(0, 0), exclude=(), min_conf: float = 55.
     """Tesseract words merged into phrases (same line, small gaps)."""
     if not ocr_available():
         return []
+    if host.IS_MAC:
+        from .platforms.macos import ocr
+
+        ox, oy = offset
+        els = [UIElement(ox + x, oy + y, w, h, "text", t[:60], "ocr") for x, y, w, h, t in ocr.detect_text(rgb)]
+        return [e for e in els if not _excluded(e, exclude)]
     import pytesseract  # type: ignore
     from PIL import Image
 

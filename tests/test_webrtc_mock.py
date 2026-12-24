@@ -129,7 +129,10 @@ def test_webrtc_end_to_end(monkeypatch):
         live = LiveSession(cfg, eng, cap, sdk_client=sdk, mic_track=SilenceMic(), speaker=None)
         await live.connect()
         await asyncio.wait_for(server.done.wait(), timeout=15)
-        await asyncio.sleep(1.0)                 # let some video flow
+        for _ in range(50):                      # let some video flow (an unchanged screen is sent twice a second)
+            await asyncio.sleep(0.2)
+            if server.video_frames >= 3 and server.audio_frames > 10:
+                break
         await live.close()
         for pc in server.pcs:
             await pc.close()

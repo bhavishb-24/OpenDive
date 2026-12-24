@@ -17,7 +17,7 @@ def test_linux_is_complete():
     assert callable(mod.make_capture_backend) and callable(mod.open_target)
 
 
-@pytest.mark.parametrize("name", ["windows", "macos"])
+@pytest.mark.parametrize("name", ["windows"])
 def test_ports_expose_contract_and_fail_clearly(name):
     mod = load(name)
     assert missing(mod) == []

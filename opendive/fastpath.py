@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import host
+
 log = logging.getLogger("opendive.fastpath")
 
 _FILL = r"u+m+|u+h+|e+r+m+|e+h+|hmm+|ah+|you know"
@@ -135,12 +137,49 @@ def _url_for(word: str) -> str | None:
 
 
 def _app_cmd(name: str, which: Callable[[str], str | None] | None = None) -> list[str] | None:
+    if host.IS_MAC and which is None:
+        from .platforms.macos.apps import app_command
+
+        return app_command(name)
     which = which or shutil.which
     n = name.strip().lower().removeprefix("the ").removesuffix(" app").strip()
     for cand in APPS.get(n, APPS.get("the " + n, [])):
         if which(cand):
             return [cand]
     return None
+
+
+def _shortcut(phrase: str) -> list[str]:
+    keys = SHORTCUTS[phrase]
+    if host.IS_MAC:
+        from .platforms.macos.apps import shortcut
+
+        return shortcut(phrase, keys)
+    return keys
+
+
+def open_target(target: str, browser: str = "") -> str:
+    """Open an installed app or an http(s) address (used by the element engine's `open` tool). Returns its name.
+
+    The target comes from a model, so nothing else is accepted: no files, no other URL schemes, no arguments."""
+    t = target.strip()
+    if re.match(r"^[a-z][a-z0-9+.-]*:", t, re.I) and not re.match(r"^https?://", t, re.I):
+        raise ValueError(f"only apps and http(s) addresses can be opened, not {t[:60]!r}")
+    url = t if re.match(r"^https?://\S+$", t, re.I) else _url_for(t)
+    site = _site(t) if not url else None
+    cmd = None if url else _app_cmd(t)
+    if cmd is None:
+        url = url or (site[0] if site else None)
+        if url is None:
+            raise ValueError(f"no app called {t[:60]!r} is installed")
+        if host.IS_MAC:
+            from .platforms.macos.apps import url_command
+
+            cmd = url_command(url, browser)
+        else:
+            cmd = [*browser.split(), url] if browser else ["xdg-open", url]
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return url or t
 
 
 def parse_fast(text: str, models: list | None = None, which: Callable[[str], str | None] | None = None) -> FastAction | None:
@@ -185,7 +224,7 @@ def parse_fast(text: str, models: list | None = None, which: Callable[[str], str
             return FastAction(f"Opening {x.title()}", "open", [("url", s[0])], True,
                               site=x.removeprefix("the ").strip())
         if x in ("new tab", "a new tab"):
-            return FastAction("New tab", "key", [("keys", ["ctrl", "t"])])
+            return FastAction("New tab", "key", [("keys", _shortcut("new tab"))])
         cmd = _app_cmd(x, which)
         if cmd:
             return FastAction(f"Opening {x.title()}", "open", [("app", cmd)], True)
@@ -218,7 +257,7 @@ def parse_fast(text: str, models: list | None = None, which: Callable[[str], str
         n = {"twice": 2, "two times": 2, "three times": 3}.get(m.group("n") or "", 1)
         if k in KEYS:
             return FastAction(f"Pressed {k}", "key", [("keys", KEYS[k])] * n)
-        combo = re.fullmatch(r"((?:ctrl|control|alt|shift|super)(?:\s*(?:\+|plus|-)\s*|\s+))+([a-z0-9]|f\d{1,2}|enter|tab|delete|escape|"
+        combo = re.fullmatch(r"((?:ctrl|control|alt|shift|super|cmd|command|option)(?:\s*(?:\+|plus|-)\s*|\s+))+([a-z0-9]|f\d{1,2}|enter|tab|delete|escape|"
                              r"left|right|up|down|home|end|space)", k)
         if combo:
             parts = [p for p in re.split(r"\s*(?:\+|plus|-)\s*|\s+", k) if p]
@@ -226,7 +265,7 @@ def parse_fast(text: str, models: list | None = None, which: Callable[[str], str
             return FastAction(f"Pressed {'+'.join(parts)}", "key", [("keys", parts)])
         return None
     if t in SHORTCUTS:
-        return FastAction(t.capitalize(), "key", [("keys", SHORTCUTS[t])])
+        return FastAction(t.capitalize(), "key", [("keys", _shortcut(t))])
     # ---- volume
     m = re.fullmatch(r"(?:turn (?:the )?(?:volume|sound) (?P<a>up|down)|(?:volume|sound) (?P<b>up|down)|turn it (?P<c>up|down)|"
                      r"(?P<lo>louder)|(?P<qu>quieter|softer))(?: a (?:bit|little)| a lot)?", t)
@@ -280,6 +319,10 @@ class FastExecutor:
         except Exception:
             return None
 
+    def _host_op(self, op: str, arg) -> bool:
+        """Platform hook: True when the step was handled (mac/apps.py)."""
+        return False
+
     def execute(self, fa: FastAction) -> str:
         """Blocking (run it in a thread). Returns a short result; raises on failure."""
         t0 = time.monotonic()
@@ -287,6 +330,8 @@ class FastExecutor:
         if ev is not None:
             ev.clear()               # a new command: an earlier Stop must not abort it
         for op, arg in fa.steps:
+            if self._host_op(op, arg):
+                continue
             if op == "url":
                 cmd = (self.browser.split() + [arg]) if self.browser else ["xdg-open", arg]
                 self._popen(cmd)

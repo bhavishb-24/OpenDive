@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from . import host
 from .fastpath import FastAction, normalize, parse_fast
 
 log = logging.getLogger("opendive.intents")
@@ -366,7 +367,7 @@ class IntentRunner:
                 del self.history[:-60]
                 self._current = None
             if it.status != "cancelled" and it.summary:
-                self._group_results.setdefault(it.group, []).append(it.summary)
+                self._group_results.setdefault(it.group, []).append((it.fast is None, it.summary))
             if not self.pending_in(it.group):
                 self._finish_group(it.group)
 
@@ -379,7 +380,9 @@ class IntentRunner:
             status = "failed"
         else:
             status = "done"
-        summary = " ".join(dict.fromkeys(r.strip() for r in res if r.strip()))
+        if host.IS_MAC and any(engine for engine, _ in res):
+            res = [r for r in res if r[0]]           # the instant steps were already shown as toasts
+        summary = " ".join(dict.fromkeys(r.strip() for _, r in res if r.strip()))
         if self.report is not None:
             try:
                 self.report(group, status, summary)
@@ -392,6 +395,8 @@ class IntentRunner:
             from .capture import frame_difference
 
             base = cap.latest_or_grab()
+            if hasattr(cap, "boost"):
+                cap.boost(self.settle_s)
             deadline = since + self.settle_s
             while time.monotonic() < deadline:
                 f = cap.wait_newer(base.id, timeout=0.25)

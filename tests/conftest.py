@@ -7,10 +7,14 @@ import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from opendive import host  # noqa: E402
 from opendive.capture import ScreenCapture, StaticBackend  # noqa: E402
 from opendive.config import Config  # noqa: E402
 from opendive.geometry import Region  # noqa: E402
 from opendive.input import DryRunBackend, InputController  # noqa: E402
+
+
+host.IS_MAC = False          # before the test modules decide what to skip; see linux_host below
 
 
 class FakeStream:
@@ -62,6 +66,17 @@ def gradient_frame(w=1920, h=1080, seed=0):
     img[:, :, 1] = np.linspace(0, 255, h, dtype=np.uint8)[:, None]
     img[:, :, 2] = rng.integers(0, 255, (h, w), dtype=np.uint8) // 8
     return img
+
+
+@pytest.fixture(autouse=True)
+def linux_host(request, monkeypatch):
+    """The shared tests describe Linux behaviour (ctrl shortcuts, xdg-open) wherever they run."""
+    monkeypatch.setattr(host, "IS_MAC", "mac_host" in request.fixturenames)
+
+
+@pytest.fixture
+def mac_host():
+    """Ask for this fixture to test the macOS behaviour (also works on Linux for the pure parts)."""
 
 
 @pytest.fixture

@@ -1,49 +1,53 @@
-"""macOS platform (port in progress). See README.md in this folder for the checklist.
+"""macOS platform (macOS 14+). Implements the contracts in platforms/base.py; see README.md in this folder.
 
-Every function here raises PlatformNotReady until it is implemented. Implement the same contracts
-as platforms/linux (see platforms/base.py). Keep all macOS-only code inside this folder.
+Importing this package never needs a Mac: the Cocoa modules are loaded when something is used.
 """
 from __future__ import annotations
 
-from ..base import PlatformNotReady
-
-_MSG = "macOS support is not finished yet (opendive/platforms/macos)"
+from .ax import MacAccessibilitySnapper as AccessibilitySnapper  # noqa: F401
+from .hotkeys import MacHotkeys as HotkeyManager  # noqa: F401
 
 
 def make_capture_backend(kind: str = "auto", monitor: int = 0, fps: int = 10):
-    raise PlatformNotReady(_MSG + ": screen capture")
+    from .capture import SCKBackend
+
+    return SCKBackend(monitor)
 
 
 def make_input_backend(prefer: str = "auto"):
-    raise PlatformNotReady(_MSG + ": mouse/keyboard input")
+    if prefer == "dry-run":
+        from ...input import DryRunBackend
+
+        return DryRunBackend()
+    from .input import QuartzBackend
+
+    return QuartzBackend()
 
 
 def make_cursor_backend(mode: str = "auto", fallback_apps: list | None = None):
-    raise PlatformNotReady(_MSG + ": OpenDive cursor")
+    """macOS has one pointer: the overlay draws OpenDive's own, the real one is borrowed for a click and put back."""
+    return make_input_backend(), mode != "shared"
 
 
 def make_video_encoder(mode: str, w: int, h: int, fps: int, **kw):
-    raise PlatformNotReady(_MSG + ": video encoder")
+    from ...videoenc import make_encoder          # software H.264; only the OpenAI provider streams video
+
+    return make_encoder("software" if mode == "auto" else mode, w, h, fps, **kw)
 
 
 def open_target(target: str) -> None:
-    raise PlatformNotReady(_MSG + ": launcher")
+    from ...fastpath import open_target as open_checked
+
+    open_checked(target)
 
 
-def detect_desktop():
-    raise PlatformNotReady(_MSG + ": doctor")
+def detect_desktop() -> dict:
+    from .doctor import desktop_info
+
+    return desktop_info()
 
 
-class AccessibilitySnapper:
-    def __init__(self, *a, **kw):
-        raise PlatformNotReady(_MSG + ": accessibility snapping")
+def OverlayHost(*args, **kw):
+    from .overlay import MacOverlay
 
-
-class HotkeyManager:
-    def __init__(self, *a, **kw):
-        raise PlatformNotReady(_MSG + ": hotkeys")
-
-
-class OverlayHost:
-    def __init__(self, *a, **kw):
-        raise PlatformNotReady(_MSG + ": overlay window")
+    return MacOverlay(*args, **kw)

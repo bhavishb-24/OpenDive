@@ -137,6 +137,17 @@ Sources: developers.openai.com guides `live`, `voice-webrtc?api=live`, `live-del
 - VAAPI: `ffmpeg -vaapi_device /dev/dri/renderD128 ... -c:v h264_vaapi -bf 0 -aud 1 [-async_depth 1]`; not testable
   here (no GPU) - covered by a fake-ffmpeg test and an automatic fallback to x264 ultrafast.
 
+## Gemini on macOS / element engine (checked live, Dec 23 2026)
+
+- google-genai 3.12 builds the Live URL with API `v1` by default and gets HTTP 404; `v1beta` and `v1alpha` connect. Live
+  models do not appear in `models.list()`.
+- `session.receive()` ends after every completed turn. That is not a disconnect: call it again.
+- Live video input is individual images, at most 1 per second. Audio is a continuous 16 kHz stream.
+- The OpenAI-compatible endpoint (`/v1beta/openai/`) accepts images, tools, `tool_choice = "required"` and
+  `reasoning_effort`. On generated test screens with numbered elements, `gemini-3.5-flash-lite` and
+  `gemini-3.1-flash-lite` clicked the right target 10 out of 10 times; most answers took 1-3 s, some stalled for 12 s or
+  more, hence the 8 s limit and the fallback list.
+- Computer Use on the same day: `gemini-4-hydrogen` 4-8 s per action, `gemini-helium` 5 s, a timeout or HTTP 503.
 
 ## v0.4 additions (Dec 23 2026)
 

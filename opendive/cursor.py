@@ -25,6 +25,7 @@ import subprocess
 import threading
 import time
 
+from . import host
 from .input import XTestBackend
 
 log = logging.getLogger("opendive.cursor")
@@ -299,6 +300,10 @@ def _register_cleanup(b) -> None:
 
 def make_cursor_backend(mode: str = "auto", fallback_apps: list | None = None, wayland_input: str = "auto"):
     """Returns (backend, snapback: bool). mode: auto | mpx | snapback | shared."""
+    if host.IS_MAC:
+        from .platforms import macos
+
+        return macos.make_cursor_backend(mode)
     from .platforms.linux.wayland import is_wayland
 
     if is_wayland():

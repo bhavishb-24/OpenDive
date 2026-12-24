@@ -69,6 +69,25 @@
 - Fixed: the cost pill sprite cache ignored its position, so it could be drawn at a stale spot when the layout
   moved (now visible with the plan).
 
+### macOS (by contributors)
+- OpenDive runs on macOS 14+: `./install-mac.sh` builds a menu bar app with the same overlay, hotkeys, guide mode and
+  instant commands. ScreenCaptureKit capture, Quartz input, Accessibility and Apple's text recognition (`opendive/platforms/macos`).
+- Nothing listens or streams until you press the hotkey; typed requests never open the microphone; listening stops after
+  3 quiet minutes (`live_auto_off_s`).
+
+### Gemini
+- **Element engine** (`elements.py`, `gemini_actions = "elements"`, default on macOS): quick Gemini models pick numbered
+  on-screen elements. About 1-3 s a step instead of 4-8 s, and it moves to another model when one is slow, overloaded or
+  out of quota. Linux keeps `"computer_use"` unless you change it.
+
+### Fixed
+- Gemini Live could not connect with google-genai 3.x (HTTP 404): the SDK defaults to API v1, Live needs v1beta.
+- Gemini Live reconnected after every reply and gave up after five of them.
+- The live model could run the same request a second time on its own.
+
+### Repository
+- Short README; the full Linux manual is now `docs/linux.md`. Tests run on Linux and macOS for every push.
+
 ## 0.3.0 — 2026-12-23
 
 ### Speed

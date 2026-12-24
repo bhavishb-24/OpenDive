@@ -24,7 +24,7 @@ from typing import Any
 
 import numpy as np
 
-from . import bus
+from . import bus, host
 from .annotations import ANNOTATION_TOOLS
 from .capture import crop_native, encode_image, frame_difference, resize_rgb
 from .config import Config, grounding_mode
@@ -33,6 +33,7 @@ from .engine import (BACKEND_PROMPT, CLICK_ELEMENT_TOOL, REFINE_PROMPT, ActionEn
 from .geometry import CoordinateMapper
 from .guide import GUIDE_TOOLS
 from .plan import PLAN_PROMPT, PLAN_TOOL
+from .host import localize_prompt
 from .live import LIVE_INSTRUCTIONS, LiveSession
 from .safety import Risk
 
@@ -47,6 +48,14 @@ GEMINI_PROMPT = BACKEND_PROMPT.replace("Coordinates you emit are pixels of the m
 - Coordinates are on the normalized 0-999 grid of the most recent screenshot (0,0 top-left, 999,999 bottom-right).
 - This is a full Linux desktop (XFCE), not only a browser: use hotkey / press_key for shortcuts (ctrl+l, ctrl+t,
   alt+left), and the app launcher (super) to open apps."""
+
+
+def make_client(api_key: str):
+    """google-genai 3.x talks to API v1 by default, where Live does not exist (HTTP 404) - ask for v1beta."""
+    from google import genai
+    from google.genai import types
+
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(api_version="v1beta"))
 
 
 def _decl(tool: dict):
@@ -116,7 +125,7 @@ class GeminiActionEngine(ActionEngine):
 
         tools = [types.Tool(computer_use=types.ComputerUse(environment=types.Environment.ENVIRONMENT_DESKTOP)),
                  types.Tool(function_declarations=[_decl(t) for t in ctx.tools])]
-        kw: dict = {"system_instruction": GEMINI_PROMPT + (PLAN_PROMPT if getattr(self.cfg, "live_plan", True) else ""), "tools": tools,
+        kw: dict = {"system_instruction": localize_prompt(GEMINI_PROMPT) + (PLAN_PROMPT if getattr(self.cfg, "live_plan", True) else ""), "tools": tools,
                     "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True)}
         lvl = effort or ("minimal" if self.cfg.speed == "fastest" else "low")
         kw["thinking_config"] = types.ThinkingConfig(thinking_level=lvl)
@@ -438,8 +447,9 @@ class GeminiActionEngine(ActionEngine):
             import subprocess
 
             url = a.get("url", "")
-            if url and shutil.which("xdg-open"):
-                subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            opener = "open" if host.IS_MAC else "xdg-open"
+            if url.startswith(("http://", "https://")) and shutil.which(opener):
+                subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  start_new_session=True)
             return
         await super()._do_action(a, st)
@@ -551,7 +561,8 @@ def _trim_history(contents: list, keep_images: int = 3) -> None:
 GEMINI_LIVE_INSTRUCTIONS = LIVE_INSTRUCTIONS.replace("delegate to the backend", "call computer_task").replace(
     "delegate them", "call computer_task for them").replace("delegate again", "call computer_task again") + """
 - To do anything on the computer, call the computer_task tool with the user's request in their own words (include
-  needed details). It runs in the background; keep talking briefly. Its result arrives as the tool response."""
+  needed details). It runs in the background; keep talking briefly. Its result arrives as the tool response.
+- Call it once per request. If the result says it failed, tell the user; only try again when they ask you to."""
 
 COMPUTER_TASK_TOOL = {
     "name": "computer_task",
@@ -581,6 +592,7 @@ class GeminiLiveSession(LiveSession):
         self._last_jpeg_key = None
         self._closing = False
         self.reconnects = 0
+        self._last_request = ""
 
     # ---- config
     def live_config(self):
@@ -588,7 +600,7 @@ class GeminiLiveSession(LiveSession):
 
         kw: dict = dict(
             response_modalities=["AUDIO"],
-            system_instruction=GEMINI_LIVE_INSTRUCTIONS,
+            system_instruction=localize_prompt(GEMINI_LIVE_INSTRUCTIONS),
             tools=[types.Tool(function_declarations=[types.FunctionDeclaration(
                 name=COMPUTER_TASK_TOOL["name"], description=COMPUTER_TASK_TOOL["description"],
                 parameters_json_schema=COMPUTER_TASK_TOOL["parameters"], behavior=types.Behavior.NON_BLOCKING)])],
@@ -688,10 +700,15 @@ class GeminiLiveSession(LiveSession):
     async def _recv_loop(self) -> None:
         while not self._closing:
             try:
+                got = False
                 async for msg in self.session.receive():
+                    got = True
                     self._on_msg(msg)
                 if self._closing:
                     return
+                if got:
+                    self.reconnects = 0      # receive() ends after every reply; the connection itself is fine
+                    continue
             except asyncio.CancelledError:
                 return
             except Exception as e:
@@ -726,8 +743,7 @@ class GeminiLiveSession(LiveSession):
                     self._pending_calls[fc.id] = fc.name
                     req = str((fc.args or {}).get("request") or "")
                     self.touch()
-                    taken = self.transcript.take_request()
-                    self._start_task(fc.id, req or taken)
+                    self._delegated(fc.id, req)
                 else:
                     self._tool_response(fc.id, fc.name, {"error": "unknown tool"})
         sru = getattr(msg, "session_resumption_update", None)
@@ -739,6 +755,23 @@ class GeminiLiveSession(LiveSession):
         if um is not None:
             self.engine.costs.add_usage(_usage_dict(um))
             self.ui.set_cost(self.engine.costs.label())
+
+    def _delegated(self, call_id: str, request: str, waited: bool = False) -> None:
+        """Start a computer_task call, unless the model is repeating itself: the same request with no new words from
+        the user would click or send something twice."""
+        same = bool(request) and _same_words(request, self._last_request)
+        if same and not self.transcript.pending():
+            if not waited and self.loop is not None:       # the words may still be on their way ("scroll down" again)
+                self.loop.call_later(0.8, lambda: self._delegated(call_id, request, True))
+                return
+            log.info("ignored a repeated computer_task call")
+            self._pending_calls.pop(call_id, None)
+            self._tool_response(call_id, COMPUTER_TASK_TOOL["name"], {
+                "result": "Not done again: this request was already carried out once. Ask the user if they want it repeated."})
+            return
+        taken = self.transcript.take_request()
+        self._last_request = request or taken
+        self._start_task(call_id, self._last_request)
 
     # ---- media pumps
     async def _mic_pump(self) -> None:
@@ -812,6 +845,10 @@ class GeminiLiveSession(LiveSession):
                 self.capture.set_active(active)
             limit = self.cfg.video_pause_after_idle_s
             self._video_on = not (limit > 0 and idle_for > limit)
+            if 0 < self.cfg.live_auto_off_s < idle_for and self.on_idle is not None:
+                self.ui.toast("Stopped listening (nothing said for a while)")
+                self.on_idle()
+                return
 
     def touch(self) -> None:
         self._last_activity = time.monotonic()
@@ -845,6 +882,10 @@ class GeminiLiveSession(LiveSession):
         self.closed.set()
         if self._speaker is not None:
             self._speaker.close()
+
+
+def _same_words(a: str, b: str) -> bool:
+    return re.findall(r"\w+", a.lower()) == re.findall(r"\w+", b.lower())
 
 
 def _other_thread(loop) -> bool:

@@ -14,6 +14,7 @@ log = logging.getLogger("opendive.ui")
 LISTENING, THINKING, WORKING, PAUSED, CONNECTING, CONFIRM = (
     "Listening", "Thinking", "Working…", "Paused", "Connecting…", "Confirm?")
 RECORDING = "Recording…"          # v0.4 teach mode ("watch me")
+READY = "Ready"          # connected, microphone closed (tap to talk, text mode)
 
 
 class NullUi:

@@ -190,6 +190,7 @@ MOTION = {
     "listening": _Motion(0.55, 0.10, 0.00, 0.0, 0.10, 0.6, 0.00, 1.0, 0.020, 2.5),
     "thinking": _Motion(0.68, 0.55, 0.65, 2.6, 0.55, 2.2, 0.15, 1.0, 0.016, 1.7),
     "working": _Motion(0.80, 0.95, 0.85, 3.8, 0.70, 3.4, 0.45, 1.0, 0.018, 1.3),
+    "ready": _Motion(0.42, 0.0, 0.00, 0.0, 0.10, 0.0, 0.00, 1.0, 0.0, 2.5),
     "paused": _Motion(0.12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.5),
     "connecting": _Motion(0.40, 0.45, 0.45, 2.0, 0.40, 1.8, 0.0, 0.85, 0.012, 1.6),
 }
@@ -204,6 +205,8 @@ def state_key(status: str) -> str:
         return "connecting"
     if status == bus.PAUSED:
         return "paused"
+    if status == bus.READY:
+        return "ready"
     return "listening"
 
 
@@ -616,7 +619,7 @@ class OverlayScene:
             return idle_fps
         if self.plan_animating(now):
             return min(idle_fps, 10)          # the active step's dot pulses gently; nothing else redraws
-        if state_key(self.status) != "paused":
+        if state_key(self.status) not in ("paused", "ready"):
             # v0.3: idle "Listening" breathing is drawn from cached sprites; off entirely -> 0 fps
             return idle_fps if self.idle_animation else 0
         return 0
