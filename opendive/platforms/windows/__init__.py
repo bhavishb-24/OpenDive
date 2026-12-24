@@ -14,7 +14,7 @@ _EXPORTS = {
     # OPTIONAL
     "run_gui": "app", "ensure_setup": "app", "run_doctor": "app", "prepare_process": "process",
     "make_fast_executor": ("launcher", "WindowsFastExecutor"), "parse_fast": ("launcher", "parse_fast_windows"),
-    "localize_prompt": "prompts",
+    "localize_prompt": "prompts", "open_microphone": "speech",
 }
 
 

@@ -65,5 +65,6 @@ OPTIONAL = (
     "new_event_loop",         # () -> asyncio loop for the backend thread
     "make_fast_executor",     # (inp, browser) -> FastExecutor
     "parse_fast",             # (text, models) -> FastAction | None
+    "open_microphone",        # (device, rate, blocksize, on_block, cleanup) -> started stream with stop() and close()
     "localize_prompt",        # (text) -> text for the action / voice models
 )

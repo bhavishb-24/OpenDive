@@ -35,6 +35,10 @@
 - Works without clicking: reads PDF, Word, Excel, PowerPoint and text files, writes new documents, reads web pages, looks things
   up on the web, uses the clipboard, arranges windows, opens Windows settings pages. A PowerShell command is shown in full and
   runs only after a click on Yes. "Remember that ..." keeps a note (window → Privacy).
+- **Hears better.** The microphone uses the voice mode of Windows (its noise and echo filters), a quiet one is turned up, and
+  "Lowest cost" cuts silence and filters the recording properly. OpenAI is told the languages set up in Windows and names you
+  are likely to say. Window → Voice: language, how long you may pause, your own list of names, and a Test that shows what was
+  understood. "Open whats app" and "open excell" find the right app.
 - More connected apps: Canva, Airtable, Granola, Stripe, Wix, monday.com.
 - Typing a request while OpenDive is paused no longer opens the microphone or a voice session.
 - `.github/workflows/tests.yml` runs the tests on Ubuntu and on Windows.
@@ -42,6 +46,8 @@
 ### Both platforms
 - "Remind me at five to call Mom and send the report" and other requests about later stay one request: the early start no
   longer runs the second half at once.
+- Speech recorded during a short hang of the program is kept (5 s instead of 1 s).
+- Optional platform function `open_microphone`.
 - `cost_mode` (`best`, `balanced`, `saver`), `live_video` and `live_end_idle_s` in config.toml; unset, nothing changes on Linux.
 - Typed follow-ups ("now make it shorter") know the last requests.
 - `ActionEngine.toolbox`: an optional hook with which a platform offers the model more tools.

@@ -167,7 +167,7 @@ def make_screen_track(capture, fps: int = 5, max_width: int = 1024, pointer_fn=N
 
 # --------------------------------------------------------------------------- microphone
 
-def make_mic_track(device=None, level_cb=None):
+def make_mic_track(device=None, level_cb=None, cleanup=True):
     """Microphone as an aiortc AudioStreamTrack (sounddevice/PortAudio, 48 kHz mono s16)."""
     import av
     from aiortc import MediaStreamTrack
@@ -185,12 +185,11 @@ def make_mic_track(device=None, level_cb=None):
 
         def __init__(self):
             super().__init__()
-            self._q: "queue.Queue[np.ndarray]" = queue.Queue(maxsize=50)
+            self._q: "queue.Queue[np.ndarray]" = queue.Queue(maxsize=250)      # 5 s: a short hang must not cut words
             self._pts = 0
             self.muted = False
 
-            def cb(indata, frames, t, status):
-                block = indata[:, 0].copy()
+            def on_block(block):
                 if level_cb:
                     level_cb(float(np.sqrt(np.mean((block.astype(np.float32) / 32768.0) ** 2))))
                 try:
@@ -198,8 +197,14 @@ def make_mic_track(device=None, level_cb=None):
                 except queue.Full:
                     pass
 
-            self._stream = sd.InputStream(samplerate=AUDIO_RATE, channels=1, dtype="int16",
-                                          blocksize=AUDIO_SAMPLES, device=device, callback=cb)
+            from .platforms import current
+
+            opener = getattr(current(), "open_microphone", None)       # the platform's own way, with its noise filters
+            if opener is not None:
+                self._stream = opener(device, AUDIO_RATE, AUDIO_SAMPLES, on_block, cleanup=cleanup)
+                return
+            self._stream = sd.InputStream(samplerate=AUDIO_RATE, channels=1, dtype="int16", blocksize=AUDIO_SAMPLES,
+                                          device=device, callback=lambda data, _n, _t, _s: on_block(data[:, 0].copy()))
             self._stream.start()
 
         async def recv(self):

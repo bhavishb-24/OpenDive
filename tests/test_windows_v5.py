@@ -183,6 +183,11 @@ def test_when_someone_has_finished_speaking():
     assert feed(dictation.Endpointer(), [0.003] * 400)[0] == "nothing"
     assert feed(dictation.Endpointer(), quiet + [0.2] + [0.003] * 400)[0] == "nothing"        # a click
     assert feed(dictation.Endpointer(), [0.02] * 40 + loud + [0.02] * 60)[0] == "done"        # a loud fan
+    assert feed(dictation.Endpointer(), [0.0005] * 20 + [0.004] * 30 + [0.0005] * 60)[0] == "done"      # a quiet microphone
+    assert feed(dictation.Endpointer(), loud + [0.003] * 60)[0] == "done"                    # speaks at once
+    long = [0.1, 0.09, 0.02, 0.11] * 100                                                      # 20 s without a break
+    assert feed(dictation.Endpointer(), long + [0.003] * 60)[0] == "done" and feed(dictation.Endpointer(), long)[0] == ""
+    assert feed(dictation.Endpointer(2.5), long[:40] + [0.003] * 40 + long[:40])[0] == ""              # "Wait longer"
 
 
 class Mic:
@@ -201,14 +206,14 @@ def test_recording_becomes_one_wav():
     tone = (np.sin(np.arange(n) * 0.05) * 8000).astype(np.int16)
     zero = np.zeros(n, np.int16)
     got, states = [], []
-    d = dictation.Dictation(None, lambda _x: None, states.append, lambda w, s: got.append((w, s)),
+    d = dictation.Dictation(None, lambda _x: None, states.append, lambda w, s, _l: got.append((w, s)),
                             open_stream=lambda put: Mic(put, [tone] * 20 + [zero] * 60))
     d.toggle()
     d._thread.join(10)
     assert states == ["listening", "sending"] and not d.active
     with wave.open(io.BytesIO(got[0][0])) as f:
-        assert f.getframerate() == 16000 and f.getnchannels() == 1 and f.getnframes() / 16000 == pytest.approx(got[0][1])
-    d = dictation.Dictation(None, lambda _x: None, states.append, None, open_stream=lambda put: Mic(put, [tone] * 5000))
+        assert f.getframerate() == 24000 and f.getnchannels() == 1 and f.getnframes() / 24000 == pytest.approx(got[0][1])
+    d = dictation.Dictation(None, lambda _x: None, states.append, None, open_stream=lambda put: Mic(put, [tone, tone // 9] * 2500))
     d.toggle()
     time.sleep(0.2)
     d.cancel()
@@ -230,15 +235,15 @@ def test_transcription_falls_back_and_is_counted():
         status_code = 404
     asked = []
 
-    async def create(model, file):
-        asked.append(model)
-        if len(asked) == 1:
+    async def create(model, file, **extra):
+        asked.append((model, extra))
+        if len(asked) < 3:
             raise No()
         return types.SimpleNamespace(text=" open Spotify ")
     client = types.SimpleNamespace(audio=types.SimpleNamespace(transcriptions=types.SimpleNamespace(create=create)))
     costs = CostMeter()
     assert asyncio.run(dictation.transcribe(client, b"x", 60, costs)) == "open Spotify"
-    assert asked == [m for m, _ in dictation.MODELS] and costs.extra_usd == pytest.approx(0.003)
+    assert [m for m, _ in asked] == ["gpt-transcribe", "gpt-transcribe", "gpt-4o-mini-transcribe"] and costs.extra_usd == pytest.approx(0.003)
 
 
 # ---- what it cost

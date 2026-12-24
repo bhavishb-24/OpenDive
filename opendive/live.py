@@ -214,6 +214,11 @@ class LiveSession:
         }
         if websocket or not self.cfg.live_video:
             cfg["instructions"] += NO_VIDEO_RULE
+        hint = getattr(getattr(self.engine, "toolbox", None), "speech_hint", None)
+        if hint is not None:
+            cfg["instructions"] += hint()
+        if self.cfg.speech_pause in ("short", "long"):       # how soon the model takes its turn; the default is medium
+            cfg["speech_eagerness"] = "high" if self.cfg.speech_pause == "short" else "low"
         if websocket:
             cfg["audio"]["format"] = {"type": "audio/pcm", "rate": 24000}
         elif self.cfg.live_idle_timeout_s > 0:
@@ -233,7 +238,8 @@ class LiveSession:
         self.engine.gate.bind(self.loop)
         self.ui.set_status(bus.CONNECTING)
         if self._own_mic:
-            self._make_mic = lambda: make_mic_track(self.cfg.input_device, level_cb=self.ui.set_level)
+            self._make_mic = lambda: make_mic_track(self.cfg.input_device, level_cb=self.ui.set_level,
+                                                    cleanup=self.cfg.mic_cleanup)
         mode = getattr(self.cfg, "live_transport", "auto")
         can_ws = self.sdk is not None and hasattr(self.sdk, "live")
         if mode == "websocket" and can_ws or mode == "auto" and _webrtc_blocked and can_ws:

@@ -567,6 +567,7 @@ class Settings(QWidget):
         from .pages import Apps, Cost, Privacy, Routines
 
         self.apps = self.routines = None
+        self.home_do = home.do if home is not None else None
         self.cost, self.privacy = Cost(self), Privacy(self, home.do if home is not None else None)
         pages = [("Cost", lambda: [self.cost]), ("Privacy", lambda: [self.privacy])]
         if home is not None:                       # opened by the running app, see home.py
@@ -594,6 +595,8 @@ class Settings(QWidget):
         self.nav.setCurrentRow(0)
 
     def set_state(self, state: dict) -> None:
+        if "heard" in state:
+            self.heard.setText(state["heard"])
         if "spent" in state:
             self.cost.set_spent(*state["spent"])
         if "notes" in state:
@@ -705,7 +708,32 @@ class Settings(QWidget):
         note = label("", "desc")
         self.mic.level.connect(lambda x: bar.setValue(max(int(x * 100), int(bar.value() * 0.8))))
         self.mic.state.connect(lambda t, ok: note.setText("" if ok else t))
-        return [card(row("Microphone", "", mic), row("Level", "Say something, the bar should move.", bar)), note,
+        from .speech import LANGUAGES, windows_languages
+
+        self.heard = label("Press Test and say a sentence, for example “Open Spotify and play some jazz”.", "desc")
+        self.test_btn = button("Test", lambda: self.home_do("hear_test"))
+        self.test_btn.setEnabled(self.home_do is not None)
+        test = row("What OpenDive understands", "", self.test_btn)
+        test.layout().itemAt(0).layout().addWidget(self.heard)
+        mine = ", ".join(LANGUAGES[c] for c in windows_languages()) or "any language"
+        words = QLineEdit(", ".join(self.store.get("speech_words") or []))
+        words.setPlaceholderText("For example: Siobhan, Kubernetes, Projekt Alpha")
+        words.editingFinished.connect(
+            lambda: self.store.set("speech_words", [x.strip() for x in words.text().split(",") if x.strip()]))
+        box = QWidget()
+        wv = QVBoxLayout(box)
+        wv.setContentsMargins(18, 13, 18, 13)
+        wv.addWidget(label("Names and words it gets wrong", "rowtitle"))
+        wv.addWidget(label("Separate them with commas. Your apps and routines are known already.", "desc"))
+        wv.addWidget(words)
+        words.setAccessibleName("Names and words it gets wrong")
+        return [card(row("Microphone", "", mic), row("Level", "Say something, the bar should move.", bar), test), note,
+                card(row("Language", f"Automatic uses the languages set up in Windows ({mine}).",
+                         self._combo("speech_language", [("", "Automatic"), *sorted(LANGUAGES.items(), key=lambda x: x[1])])),
+                     row("When I pause", "Choose Wait longer if OpenDive cuts you off.",
+                         self._combo("speech_pause", [("short", "Answer sooner"), ("normal", "Normal"), ("long", "Wait longer")])),
+                     row("Reduce noise and echo", "Uses the filters of Windows and turns a quiet microphone up.",
+                         self._check("mic_cleanup")), box),
                 card(row("Voice", "Used when replies are spoken.", self._combo("voice", [(v, v.capitalize()) for v in VOICES])),
                      row("Connection", "Choose Backup if connecting fails, for example on a VPN or office network.",
                          self._combo("live_transport", [("auto", "Automatic"), ("websocket", "Backup")])),
@@ -934,7 +962,7 @@ def render_previews(out_dir: str | Path, config: Path) -> list[Path]:
         "routines": [{"id": "a", "name": "Start work", "steps": "open Outlook, open Slack and turn the volume to 30%", "at": "09:00", "days": "weekdays"},
                      {"id": "b", "name": "Movie time", "steps": "open Netflix full screen and mute notifications", "at": "", "days": ""}],
         "reminders": [{"id": "c", "text": "Check the oven", "at": soon.isoformat(), "run": False}]}})
-    for page in ("apps", "routines", "cost", "privacy"):
+    for page in ("apps", "routines", "cost", "privacy", "voice"):
         w.settings.open(page)
         snap(w, f"home-{page}")
     w._quitting = True

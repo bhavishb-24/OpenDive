@@ -14,10 +14,11 @@ from . import privacy, process
 from . import win32 as w
 
 log = logging.getLogger("opendive.windows")
+QUIET = "Your microphone is very quiet. Turn it up in the Windows sound settings, or move closer"
 SEARCH_USD = 0.01                                  # per web search, on top of the tokens
 
 # config keys that can change while OpenDive runs; anything else restarts it (takes about two seconds)
-LIVE_KEYS = {"close_to_tray", "daily_limit_usd", "allow_commands", "private_apps", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
+LIVE_KEYS = {"close_to_tray", "daily_limit_usd", "allow_commands", "speech_pause", "speech_language", "speech_words", "mic_cleanup", "input_device", "private_apps", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
 
 
 def icon_path() -> Path | None:
@@ -93,7 +94,7 @@ class App:
 
         privacy.names = list(cfg.private_apps)     # before the first picture is taken
         self.cfg = cfg
-        self.dictation = None
+        self.dictation = self._test = None
         self._waiting: dict[str, tuple[float, dict]] = {}
         self._window_env: dict[str, str] = {}
         self._settings = None
@@ -145,6 +146,9 @@ class App:
         if not (self.backend.active or self.dictation is not None and self.dictation.active) and self.over_limit():
             return
         if self.dictation is not None and not self.backend.active:
+            c = self.recorder(self.on_dictation, self.on_speech)       # with the settings as they are now
+            if not self.dictation.active:
+                self.dictation = c
             self.dictation.toggle()
         else:
             self.backend.toggle_session()
@@ -160,12 +164,66 @@ class App:
 
     # -- "saver": one request per press instead of a live conversation
     def make_dictation(self):
-        from .dictation import Dictation
-
         b = self.backend
         if b.cfg.cost_mode != "saver" or b.provider != "openai" or b.text_only:
             return None
-        return Dictation(b.cfg.input_device, self.ui.set_level, self.on_dictation, self.on_speech)
+        return self.recorder(self.on_dictation, self.on_speech)
+
+    def recorder(self, on_state, on_wav):
+        from .dictation import Dictation
+        from .speech import PAUSES
+
+        c = self.backend.cfg
+        return Dictation(c.input_device, self.ui.set_level, on_state, on_wav, pause_s=PAUSES.get(c.speech_pause, 1.3),
+                         cleanup=c.mic_cleanup)
+
+    def names(self) -> list[str]:
+        """What this user is likely to mention by name: their own list, routines, connected apps."""
+        from .speech import clean_words
+
+        return clean_words([*self.backend.cfg.speech_words, *(r["name"] for r in self.planner.routines),
+                            *(a["name"] for a in self.connections.apps.values())])
+
+    def transcribe(self, wav: bytes, seconds: float):
+        from . import speech
+        from .dictation import transcribe
+        from .launcher import INDEX
+
+        b = self.backend
+        return b.call(transcribe(b.client, wav, seconds, b.costs, speech.languages(b.cfg),
+                                 speech.clean_words([*self.names(), *speech.app_names(INDEX)])))
+
+    def hear_test(self) -> None:
+        """The Test button on the Voice page: what would OpenDive understand?"""
+        b = self.backend
+        tell = lambda text: self.link.update(heard=text)                   # noqa: E731
+        if self._test is not None and self._test.active:
+            return self._test.toggle()
+        if b.provider != "openai":
+            return tell("The test needs OpenAI.")
+        if b.active or self.working() or self.dictation is not None and self.dictation.active:
+            return tell("OpenDive is busy. Try again when it is done.")
+        if self.over_limit():
+            return tell("Today's limit is reached.")
+
+        def state(s: str) -> None:
+            tell({"listening": "Listening… say one sentence.", "sending": "One moment…",
+                  "no_mic": "No microphone. Choose one above, or allow it in the Windows settings."}.get(s, "I didn't hear anything."))
+
+        def wav(data: bytes, seconds: float, loud: float) -> None:
+            def done(f):
+                try:
+                    text = f.result()
+                except Exception as e:
+                    from ...live import friendly_error
+
+                    return tell(friendly_error(e))
+                tell((f"I heard: “{text}”" if text else "I didn't hear any words.") + (f" {QUIET}." if loud < speech.QUIET_MIC else ""))
+            self.transcribe(data, seconds).add_done_callback(done)
+        from . import speech
+
+        self._test = self.recorder(state, wav)
+        self._test.toggle()
 
     def on_dictation(self, state: str) -> None:
         if state == "listening":
@@ -179,9 +237,12 @@ class App:
         elif state == "no_mic":
             self.ui.toast("No microphone. Check it under Voice in the OpenDive window")
 
-    def on_speech(self, wav: bytes, seconds: float) -> None:
+    def on_speech(self, wav: bytes, seconds: float, loud: float = 1.0) -> None:
         from ...live import friendly_error
-        from .dictation import transcribe
+        from .speech import QUIET_MIC
+
+        if loud < QUIET_MIC:
+            self.ui.toast(QUIET)
 
         def done(f):
             try:
@@ -191,7 +252,7 @@ class App:
                 self.on_dictation("failed")
                 return self.ui.toast(friendly_error(e))
             self.submit(text) if text else self.on_dictation("nothing")
-        self.backend.call(transcribe(self.backend.client, wav, seconds, self.backend.costs)).add_done_callback(done)
+        self.transcribe(wav, seconds).add_done_callback(done)
 
     def speak(self, text: str) -> None:
         from concurrent.futures import ThreadPoolExecutor
@@ -272,6 +333,7 @@ class App:
         from .launcher import _start, open_target
         from .planner import Planner
         from .spend import Spend
+        from . import speech
         from .toolbox import Toolbox
 
         async def open_url(url: str) -> None:
@@ -283,7 +345,8 @@ class App:
         b = self.backend
         b.engine.toolbox = Toolbox(self.planner, self.connections, _start,                 # files.check_open comes first
                                    quick=self.quick, search=self.web_search if b.provider == "openai" else None,
-                                   commands=lambda: b.cfg.allow_commands, confirm=self.confirm_command)
+                                   commands=lambda: b.cfg.allow_commands, confirm=self.confirm_command, words=self.names,
+                                   speech_hint=lambda: speech.hint(b.cfg, self.names()))
         self.spend = Spend(folder / "spending.json")
         self._cost_ticks, self._speaker = 0, None
         self.dictation = self.make_dictation()
@@ -385,6 +448,9 @@ class App:
             self.loop.quit() if hasattr(self, "loop") else process.exit_now()
         elif b is None:
             return
+        elif do == "hear_test":
+            if b.quiet_typing:
+                self.hear_test()
         elif do == "toggle":
             if b.quiet_typing:                         # make_tools has run
                 self.toggle()
@@ -482,6 +548,8 @@ class App:
                 b.set_model(model, persist=False)
             privacy.names = list(new.private_apps)
             b.cfg.daily_limit_usd, b.cfg.allow_commands = new.daily_limit_usd, new.allow_commands
+            for k in ("speech_pause", "speech_language", "speech_words", "mic_cleanup", "input_device"):
+                setattr(b.cfg, k, getattr(new, k))                 # used from the next time it listens
             b.cfg.models, b.cfg.gemini_models = new.models, new.gemini_models
             if diff - LIVE_KEYS:
                 log.info("settings changed (%s): restarting when idle", ", ".join(sorted(diff - LIVE_KEYS)))

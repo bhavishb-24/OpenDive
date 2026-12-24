@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import dataclasses
+import difflib
 import logging
 import os
 import re
@@ -174,6 +175,14 @@ class AppIndex:
         hits = [k for k in apps if k.startswith(n + " ")] if prefix and len(n) >= 4 else []
         if len(hits) == 1:
             return apps[hits[0]]
+        if prefix and len(n) >= 5:                         # transcribed in pieces ("whats app") or nearly right ("excell")
+            tight = n.replace(" ", "")
+            for k in apps:
+                if k.replace(" ", "") in (tight, tight + "app"):
+                    return apps[k]
+            near = sorted(((difflib.SequenceMatcher(None, n, k).ratio(), k) for k in apps if abs(len(k) - len(n)) < 3), reverse=True)[:2]
+            if near and near[0][0] >= 0.88 and (len(near) == 1 or near[0][0] - near[1][0] > 0.05):
+                return apps[near[0][1]]
         self.refresh()
         return None
 

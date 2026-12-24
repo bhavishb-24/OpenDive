@@ -224,6 +224,10 @@ class Config:
     cost_mode: str = ""
     live_video: bool = True             # stream the screen to GPT-Live (+$0.02/min); the action model looks for itself
     live_end_idle_s: int = 0            # end the voice session after this long without use (0 = stay on standby)
+    speech_pause: str = "normal"        # how long you may pause while speaking: "short" | "normal" | "long"
+    speech_language: str = ""           # Windows: two-letter code; "" = the languages set up in Windows
+    speech_words: list = field(default_factory=list)      # Windows: names and words that are often misheard
+    mic_cleanup: bool = True            # Windows: noise and echo filters, and turns a quiet microphone up
     daily_limit_usd: float = 0.0        # Windows: stop when today's estimated cost reaches this (0 = no limit)
     allow_commands: bool = True         # Windows: PowerShell commands; each one is shown and asked for
     close_to_tray: bool = False         # Windows: closing the window keeps OpenDive running next to the clock

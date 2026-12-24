@@ -58,10 +58,13 @@ NAMES = {t["name"] for t in (FIND, OPEN, REMIND, ROUTINE, DELETE, REMEMBER, APP,
 
 
 class Toolbox:
-    def __init__(self, planner, connections, open_path, quick=None, search=None, commands=None, confirm=desktop.ask_command):
+    def __init__(self, planner, connections, open_path, quick=None, search=None, commands=None, confirm=desktop.ask_command, words=None, speech_hint=None):
         """quick(text) -> label or None runs an instant command; search(question) looks it up; commands() -> allowed?
         confirm(command, purpose) -> bool shows a command exactly as it will run (blocking)."""
         self.confirm = confirm
+        self.spoken = words or (lambda: [])                # names the user may say (speech.py)
+        if speech_hint is not None:
+            self.speech_hint = speech_hint                 # read by the voice session
         self.planner, self.connections, self.open_path = planner, connections, open_path
         self.quick, self.search, self.commands = quick, search, commands
 
@@ -89,6 +92,9 @@ class Toolbox:
         if self.quick:
             out.append("- For a document or a web page use read_file / read_webpage instead of scrolling. To write something longer "
                        "that belongs in no open app, use write_file and then open_file.")
+        names = self.spoken()
+        if names:
+            out.append("- Requests are transcribed speech. A word that makes no sense may be a misheard name: " + ", ".join(names))
         if p.notes:
             out.append("- The user asked you to remember: " + "; ".join(f"{n['text']} [{n['id']}]" for n in p.notes))
         if p.routines:

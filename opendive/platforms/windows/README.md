@@ -22,6 +22,7 @@ Settings → Help → Run check.
 | `planner.py` | Routines and reminders (`planner.json`). |
 | `files.py` | Finds files (Windows Search, else the usual folders) and opens documents, never programs. |
 | `desktop.py` | Work without clicking: windows, clipboard, reading and writing documents, web pages, PowerShell, speech. |
+| `speech.py` | The microphone in voice mode, volume, and hints about languages and names. |
 | `dictation.py` | "Lowest cost": records one request until you pause and has it transcribed. |
 | `spend.py` | Estimated cost per day (`spending.json`) and the daily limit. |
 | `privacy.py` | Blacks out private windows in every picture. |
@@ -43,6 +44,7 @@ decrypt them.
   untrusted, and changes are asked for unless you switch that off.
 * The model can read documents on this PC, except in folders for settings and keys (`AppData`, `.ssh`, ...), and public web
   pages, not addresses in your own network. PowerShell commands run as you, after a click on Yes; a spoken yes does not count.
+* If your microphone sounds worse with the filters of Windows, switch off "Reduce noise and echo" under Voice.
 * `process.VERSION` goes up with every download: a newer copy ends an older one that is still running.
 * Private windows are matched by program name or by words in the window title. Where another window lies over a private one,
   a little more than necessary is black. Taskbar and Alt+Tab previews are not covered.
