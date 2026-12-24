@@ -187,6 +187,7 @@ class ActionEngine:
         self._task: asyncio.Task | None = None
         self._steer: list[str] = []
         self.busy = False
+        self.toolbox: Any = None               # platform tools: tools(), prompt(), owns(name), call(name, args, ask, guide)
         self._confirm_clicks = False
         self._last_warm = 0.0
 
@@ -284,6 +285,8 @@ class ActionEngine:
         tools = [{"type": "computer"}, *ANNOTATION_TOOLS, *GUIDE_TOOLS]
         if mode == "marks":
             tools.append(CLICK_ELEMENT_TOOL)
+        if self.toolbox is not None:
+            tools += self.toolbox.tools()
         p = action_prices(self.cfg, model)
         if hasattr(self.costs, "set_prices"):
             self.costs.set_prices(*p)
@@ -293,7 +296,7 @@ class ActionEngine:
         p = self.cfg.profile
         kw: dict[str, Any] = {
             "model": ctx.model if ctx else self.cfg.action_model,
-            "instructions": BACKEND_PROMPT,
+            "instructions": BACKEND_PROMPT + (self.toolbox.prompt() if self.toolbox is not None and ctx else ""),
             "tools": ctx.tools if ctx else [{"type": "computer"}, *ANNOTATION_TOOLS, *GUIDE_TOOLS],
             "reasoning": {"effort": p.reasoning_effort},
             "parallel_tool_calls": True,
@@ -608,6 +611,13 @@ class ActionEngine:
             self.ui.redraw()
         elif name == "click_element":
             out = await self._click_element(args, st, ctx)
+        elif self.toolbox is not None and self.toolbox.owns(name):
+            self.ui.set_status(bus.WORKING)
+            out, acted = await self.toolbox.call(name, args, lambda risk: self._ask_user(risk, progress),
+                                                 guide=ctx is not None and ctx.intent == "guide")
+            self._note_action(name)
+            if acted:
+                st.acted, st.acted_mono = True, time.monotonic()
         else:
             out = f"error: unknown tool {name}"
         st.calls_out.append({"type": "function_call_output", "call_id": item.get("call_id"), "output": out})
@@ -690,6 +700,9 @@ class ActionEngine:
         """Only used for OpenAI's own pending_safety_checks (prompt-injection guard), see config."""
         if self.cfg.api_safety_checks == "acknowledge":
             return True
+        return await self._ask_user(risk, progress)
+
+    async def _ask_user(self, risk: Risk, progress: ProgressCb | None) -> bool:
         self.ui.set_status(bus.CONFIRM)
         self.ui.ask_confirmation(risk.summary)
         await self._emit(progress, f"Need the user's OK before continuing: {risk.summary} Ask them to say yes or no.", True)

@@ -10,13 +10,13 @@ from pathlib import Path
 
 from ... import bus
 from ...config import Config, config_path, load_config
-from . import process
+from . import privacy, process
 from . import win32 as w
 
 log = logging.getLogger("opendive.windows")
 
 # config keys that can change while OpenDive runs; anything else restarts it (takes about two seconds)
-LIVE_KEYS = {"close_to_tray", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
+LIVE_KEYS = {"close_to_tray", "private_apps", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
 
 
 def icon_path() -> Path | None:
@@ -78,6 +78,7 @@ class App:
                 super().toast(text)
                 self.link.say("note", text)
 
+        privacy.names = list(cfg.private_apps)     # before the first picture is taken
         self.cfg = cfg
         self._settings = None
         self.backend = None
@@ -86,7 +87,7 @@ class App:
             self.open_window()               # first, so something is on screen while the rest loads
         self.loop = UiLoop()
         self.overlay = WindowsOverlay(
-            cfg.accent, on_stop=lambda: self.backend.stop_or_end(), on_text=self.submit,
+            cfg.accent, on_stop=self.stop, on_text=self.submit,
             on_confirm=lambda ok: self.backend.confirm(ok), show_cost=cfg.show_cost_pill, on_menu=lambda _e: self.menu(),
             renderer=cfg.overlay_renderer, max_fps=cfg.overlay_max_fps, idle_fps=cfg.overlay_idle_fps,
             ui_scale=cfg.overlay_scale, idle_animation=cfg.overlay_idle_animation, loop=self.loop, monitor=cfg.monitor)
@@ -94,6 +95,7 @@ class App:
         self.backend = Backend(cfg, self.ui, text_only=text_only, dry_run=dry_run).start()
         self.overlay.annotations = self.backend.annotations
         self.backend.on_quit = self.loop.quit
+        self.make_tools()
         self.board = CalibrationBoard()
         self._restart = False
         self._changed_at = 0.0
@@ -101,7 +103,7 @@ class App:
         self._mtime = self._config_mtime()
         self._monitors = w.monitors()
         self.hotkeys = HotkeyManager(
-            {cfg.hotkey: self.toggle, cfg.text_hotkey: self.ui.open_text_input}, on_double_esc=self.backend.stop_or_end,
+            {cfg.hotkey: self.toggle, cfg.text_hotkey: self.ui.open_text_input}, on_double_esc=self.stop,
             injected_recently=self.backend.inp.injected_recently, on_problem=self.ui.toast)
         self.hotkeys.start()
         self.hotkeys.ready.wait(3)
@@ -115,12 +117,111 @@ class App:
         self.loop.every(2.0, self.check_monitors)
         self.loop.every(1.0, self.check_config)
         self.loop.every(0.1, self.publish)
+        self.loop.every(1.0, self.check_plans)
         self.publish()
         self.loop.later(3.0, self.log_state)
 
     # -- actions (main thread or hotkey thread)
     def toggle(self) -> None:
         self.backend.toggle_session()
+
+    def stop(self) -> None:
+        if self._waiting:                          # a scheduled routine that is about to start
+            self._waiting.clear()
+            self.ui.toast("Skipped")
+        else:
+            self.backend.stop_or_end()
+
+    # -- routines, reminders, connected apps
+    def make_tools(self) -> None:
+        from .connections import Connections
+        from .launcher import _start, open_target
+        from .planner import Planner
+        from .toolbox import Toolbox
+
+        async def open_url(url: str) -> None:
+            open_target(url)
+        folder = config_path().parent
+        self._waiting: dict[str, tuple[float, dict]] = {}
+        self._started: dict[str, float] = {}
+        self.planner = Planner(folder / "planner.json", on_change=self.publish_plans)
+        self.connections = Connections(folder, on_change=lambda: self.link.update(apps=self.connections.public()), open_url=open_url)
+        self.backend.engine.toolbox = Toolbox(self.planner, self.connections, _start)      # files.check_open comes first
+        self.backend.quiet_typing = True
+        self.backend.extra_command = self.said
+        self.publish_plans()
+        self.link.update(apps=self.connections.public())
+
+    def publish_plans(self) -> None:
+        self.link.update(routines=[dict(r) for r in self.planner.routines], reminders=[dict(r) for r in self.planner.reminders])
+
+    def said(self, text: str) -> str | None:
+        """Every request passes here first: is it the name of a routine? (backend thread)"""
+        r = self.planner.find(text) if len(text) < 120 else None
+        if r is None or time.monotonic() - self._started.get(r["id"], -99) < 10:      # or a routine could call itself
+            return None
+        self._started[r["id"]] = time.monotonic()
+        self.backend.loop.call_later(0.2, self.backend.submit_text, r["steps"])
+        return f"Starting “{r['name']}”"
+
+    def run_routine(self, r: dict) -> None:
+        self._started[r["id"]] = time.monotonic()
+        self.ui.toast(f"Starting “{r['name']}”")
+        self.backend.submit_text(r["steps"])
+
+    def check_plans(self) -> None:
+        for kind, it in self.planner.due():
+            name = it.get("name") or it["text"]
+            if kind == "late":
+                self.tell("Missed", f"{name} (OpenDive was not running)")
+            elif kind == "reminder" and not it.get("run"):
+                self.tell("Reminder", name)
+            else:
+                task = it if kind == "routine" else {"id": it["id"], "name": name, "steps": name}
+                self._waiting[task["id"]] = (time.monotonic() + 10, task)
+                self.tell("OpenDive starts in 10 seconds", f"{name}. Press Esc twice to skip it.")
+        for key, (at, task) in list(self._waiting.items()):
+            now = time.monotonic()
+            if now < at or self.busy() and now < at + 600:
+                continue
+            self._waiting.pop(key, None)
+            if w.locked():
+                self.tell("Skipped", f"{task['name']} (your PC was locked)")
+            elif not self.busy():
+                self.run_routine(task)
+            else:
+                self.tell("Skipped", f"{task['name']} (OpenDive was busy)")
+            break                                  # one at a time
+
+    def tell(self, title: str, text: str) -> None:
+        self.tray.notify(title, text)
+        self.ui.toast(f"{title}: {text}"[:160])
+
+    def on_tools(self, do: str, value) -> None:
+        """Buttons on the Apps and Routines pages (link thread)."""
+        v = value if isinstance(value, dict) else {}
+        c = self.connections
+        if do == "app_connect":
+            async def connect():
+                if not await c.connect(*(str(v.get(k) or "") for k in ("service", "name", "url", "key"))):
+                    self.link.send({"show": "apps"})             # back from the browser
+            self.backend.call(connect())
+        elif do == "app_remove":
+            self.backend.call(c.remove(str(value)))
+        elif do == "app_ask":
+            c.set_ask(str(v.get("id")), bool(v.get("ask")))
+        elif do == "routine_save":
+            try:
+                self.planner.save_routine(*(str(v.get(k) or "") for k in ("name", "steps", "at", "days", "id")))
+            except ValueError as e:
+                self.ui.toast(str(e).capitalize())
+        elif do == "routine_run":
+            r = self.planner.find(str(value))
+            if r is not None:
+                time.sleep(0.25)
+                self.run_routine(r)
+        elif do == "plan_delete":
+            self.planner.delete(str(value))
 
     def show(self) -> None:
         """OpenDive was launched again while it runs."""
@@ -140,7 +241,10 @@ class App:
         elif do == "toggle":
             b.toggle_session()
         elif do == "stop":
-            b.stop_or_end()
+            self.stop()
+        elif do.startswith(("app_", "routine_", "plan_")):
+            if self.backend.quiet_typing:              # make_tools has run
+                self.on_tools(do, value)
         elif do == "text" and isinstance(value, str) and value.strip():
             time.sleep(0.25)                 # the window is minimizing: let the one behind it become active
             self.submit(value.strip()[:4000])
@@ -211,6 +315,7 @@ class App:
             model = new.gemini_action_model if b.provider == "gemini" else new.action_model
             if model != b.active_model() and diff & {"action_model", "gemini_action_model"}:
                 b.set_model(model, persist=False)
+            privacy.names = list(new.private_apps)
             b.cfg.models, b.cfg.gemini_models = new.models, new.gemini_models
             if diff - LIVE_KEYS:
                 log.info("settings changed (%s): restarting when idle", ", ".join(sorted(diff - LIVE_KEYS)))

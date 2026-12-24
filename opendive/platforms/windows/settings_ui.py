@@ -6,6 +6,7 @@ rendered (render_previews) and tested on any OS.
 """
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import os
 import sys
@@ -62,7 +63,7 @@ QPushButton#primary:disabled { background: #C9C7C5; border-color: #C9C7C5; color
 QPushButton#link { font-size: 13px; color: #B23A1C; background: transparent; border: none; padding: 4px; text-align: left; }
 QPushButton#link:hover, QPushButton#link:focus { text-decoration: underline; }
 QPushButton#on { color: #1E7E34; background: #E9F5EC; border-color: #BFE0C7; }
-QLineEdit, QComboBox { font-size: 14px; background: #FFFFFF; border: 1px solid #CFCDCB; border-radius: 9px; padding: 8px 11px;
+QLineEdit, QComboBox, QTimeEdit { font-size: 14px; background: #FFFFFF; border: 1px solid #CFCDCB; border-radius: 9px; padding: 8px 11px;
                        selection-background-color: #FFB7A5; }
 QLineEdit:focus, QComboBox:focus { border: 2px solid #FF6B4A; padding: 7px 10px; }
 QComboBox { min-width: 190px; padding: 6px 11px; }
@@ -562,10 +563,16 @@ class Settings(QWidget):
         self.nav.setFixedWidth(180)
         self.nav.setAccessibleName("Settings sections")
         self.stack = QStackedWidget()
+        from .pages import Apps, Privacy, Routines
+
+        self.apps = self.routines = None
+        pages = [("Privacy", lambda: [Privacy(store)])]
         if home is not None:                       # opened by the running app, see home.py
             self.nav.addItem("Home")
             self.stack.addWidget(home)
-        for name, build in (("General", self._general), ("OpenAI", self._openai), ("Voice", self._voice),
+            self.apps, self.routines = Apps(home.do), Routines(home.do)
+            pages = [("Apps", lambda: [self.apps]), ("Routines", lambda: [self.routines]), *pages]
+        for name, build in (*pages, ("General", self._general), ("OpenAI", self._openai), ("Voice", self._voice),
                             ("Speed", self._speed), ("Gemini", self._gemini), ("Help", self._help)):
             self.nav.addItem(name)
             self.stack.addWidget(self._page(name, build()))
@@ -573,6 +580,14 @@ class Settings(QWidget):
         h.addWidget(self.nav)
         h.addWidget(self.stack, 1)
         self.nav.setCurrentRow(0)
+
+    def set_state(self, state: dict) -> None:
+        if self.apps is not None and "apps" in state:
+            self.apps.set_state(state["apps"])
+        if self.routines is not None and "routines" in state:
+            self.routines.set_routines(state["routines"])
+        if self.routines is not None and "reminders" in state:
+            self.routines.set_reminders(state["reminders"])
 
     def open(self, page: str) -> None:
         for i in range(self.nav.count()):
@@ -761,6 +776,8 @@ class Window(QMainWindow):
     def on_message(self, m: dict) -> None:
         if "state" in m and self.home is not None:
             self.home.set_state(m["state"])
+            if self.settings is not None:
+                self.settings.set_state(m["state"])
             busy = bool(m["state"].get("busy", self._busy))
             if busy and not self._busy:              # never cover, or be clicked by, the work OpenDive is doing
                 self.step_aside()
@@ -810,6 +827,7 @@ class Window(QMainWindow):
                 self.home.set_state(old.state)
         self.settings = Settings(self.store, self.bridge, self.show_setup, self.home)
         if self.home is not None:
+            self.settings.set_state(self.home.state)
             self.settings.open(self._page)
         self.setup = None
         self.setCentralWidget(self.settings)
@@ -891,6 +909,17 @@ def render_previews(out_dir: str | Path, config: Path) -> list[Path]:
         w.on_message({"log": {"id": i, "who": who, "text": text}})
     w.on_message({"state": {"active": True, "status": "Listening", "cost": "Session cost · $0.04"}})
     snap(w, "home-2-listening")
+    soon = dt.datetime.now().replace(microsecond=0) + dt.timedelta(minutes=20)
+    w.on_message({"state": {
+        "apps": [{"id": "todoist", "name": "Todoist", "tools": 28, "ask": True, "status": ""},
+                 {"id": "notion", "name": "", "tools": 0, "ask": True, "status": "connecting"},
+                 {"id": "home", "name": "Home Assistant", "tools": 21, "ask": False, "status": ""}],
+        "routines": [{"id": "a", "name": "Start work", "steps": "open Outlook, open Slack and turn the volume to 30%", "at": "09:00", "days": "weekdays"},
+                     {"id": "b", "name": "Movie time", "steps": "open Netflix full screen and mute notifications", "at": "", "days": ""}],
+        "reminders": [{"id": "c", "text": "Check the oven", "at": soon.isoformat(), "run": False}]}})
+    for page in ("apps", "routines"):
+        w.settings.open(page)
+        snap(w, f"home-{page}")
     w._quitting = True
     w.close()
     return made

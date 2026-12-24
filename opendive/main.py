@@ -27,6 +27,9 @@ log = logging.getLogger("opendive")
 # --------------------------------------------------------------------------- backend (asyncio thread)
 
 class Backend:
+    quiet_typing = False                         # GUI hook: typing while paused runs the task without opening the microphone
+    extra_command = None                         # GUI hook: (text) -> reply when the platform handled it (routines)
+    _quiet = None
     provider = "openai"        # class defaults keep partially constructed Backends (tests, tools) consistent
     runner = None
     def __init__(self, cfg: Config, ui: bus.NullUi, text_only: bool = False, dry_run: bool = False):
@@ -212,9 +215,34 @@ class Backend:
             self.loop.call_soon_threadsafe(self.session.stop_task)
         elif self.session is not None:
             self.end_session()
+        elif self._quiet is not None and (busy or self.gate.waiting):
+            if self.gate.waiting:
+                self.gate.answer(False)
+            self.loop.call_soon_threadsafe(self._quiet.stop_task)
+
+    async def _submit_quiet(self, text: str):
+        """One typed request with no voice session: no microphone, no session cost."""
+        from .live import TextSession
+
+        if self._quiet is not None:              # replaces the running request, or answers its question
+            return self._quiet.submit_text(text)
+        self.engine.calibration = self._load_cal()
+        s = self._quiet = TextSession(self.engine, self.ui, runner=self.runner)
+        s.on_command, s.loop = self.handle_command, asyncio.get_running_loop()
+        self.gate.bind(s.loop)
+        s.submit_text(text)
+        await asyncio.sleep(0)
+        while self.engine.busy or (self.runner is not None and self.runner.busy) or (s._task is not None and not s._task.done()):
+            await asyncio.sleep(0.05)
+        if self._quiet is s:
+            self._quiet = None
+            if self.session is None:
+                self.ui.set_status(bus.PAUSED)
 
     def submit_text(self, text: str):
         async def go():
+            if self.session is None and self.quiet_typing:
+                return await self._submit_quiet(text)
             if self.session is None:
                 await self._start_session()
             if self.session is not None:
@@ -303,6 +331,10 @@ class Backend:
         """Local commands ("switch to luna", "fastest mode"). Returns the reply when handled."""
         from .commands import parse_command
 
+        if self.extra_command is not None:
+            reply = self.extra_command(text)
+            if reply:
+                return reply
         cmd = parse_command(text, self.model_list(), include_known=self.provider != "gemini")
         if cmd is not None and cmd.kind == "quit" and self.on_quit is not None:
             self.loop.call_later(1.2, self.on_quit)

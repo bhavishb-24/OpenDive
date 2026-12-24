@@ -220,6 +220,8 @@ class Config:
     precompute_marks: bool = True       # compute set-of-marks in the background while you speak
     # cursor
     close_to_tray: bool = False         # Windows: closing the window keeps OpenDive running next to the clock
+    private_apps: list = field(default_factory=lambda: ["1Password", "Bitwarden", "KeePass", "KeePassXC", "Dashlane",
+                                                        "LastPass", "Proton Pass"])   # Windows: blacked out in every picture
     cursor_mode: str = "snapback"       # snapback (default since 0.3.1: Ember cursor drawn by the overlay, real pointer borrowed + restored) | auto/mpx (experimental MPX second pointer; can break keyboard focus in GTK apps) | shared
     cursor_fallback_apps: list = field(default_factory=lambda: ["Wine", "steam", "java", "VirtualBox Machine"])
     # cpu

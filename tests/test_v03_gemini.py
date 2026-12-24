@@ -229,3 +229,26 @@ def test_live_resumption_handle_and_usage():
                                                                           response_token_count=300)))
     assert s._resume_handle == "h1" and s.live_config().session_resumption.handle == "h1"
     assert eng.costs.label() == "Session · 1.5k tokens"
+
+
+def test_platform_tools_reach_the_toolbox():
+    class Box:
+        got = []
+
+        def tools(self):
+            return [{"type": "function", "name": "open_file", "description": "", "parameters": {
+                "type": "object", "properties": {"path": {"type": "string"}, "x": {"type": "number"}}}}]
+
+        def prompt(self):
+            return "\nTOOLBOX"
+
+        def owns(self, name):
+            return name == "open_file"
+
+        async def call(self, name, args, ask, guide=False):
+            self.got.append((name, args, guide))
+            return "ok", False
+    eng, _, models = make_engine([[fc_part("open_file", {"path": "a", "x": 500})], [T.Part(text="Done.")]])
+    eng.toolbox = Box()
+    assert asyncio.run(eng.run_task("open a")).status == "done"
+    assert Box.got == [("open_file", {"path": "a", "x": 500}, False)]        # x is not a screen position

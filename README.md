@@ -37,7 +37,12 @@ run the installer again. To remove it, run `install.ps1 -Uninstall`.
 
 Voice and actions are billed to **your** OpenAI account; the pill shows the running cost. OpenDive acts right away
 and **does not ask again before sending, paying or deleting**. Windows does not let it click in programs that run as
-administrator or in permission prompts. More: [`opendive/platforms/windows/README.md`](opendive/platforms/windows/README.md).
+administrator or in permission prompts.
+
+**More than clicking.** In OpenDive's window: *Apps* connects Notion, Todoist, Linear, GitHub or, through Zapier, Gmail, Google
+Calendar and Slack, so OpenDive works in them directly (there it asks before it changes something). *Routines* are several steps
+under one name: "when I say start work, open Outlook and Slack". "Remind me in 20 minutes to ..." works too. *Privacy* lists
+the apps OpenDive must never see. More: [`opendive/platforms/windows/README.md`](opendive/platforms/windows/README.md).
 
 The rest of this page describes the Linux version; the parts about models, speed, guide mode and settings apply to both.
 

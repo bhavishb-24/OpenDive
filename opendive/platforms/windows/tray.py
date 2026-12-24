@@ -90,6 +90,12 @@ class TrayIcon:
         d.szTip = self.tip[:127]
         return bool(w.shell32.Shell_NotifyIconW(op, ctypes.byref(d)))
 
+    def notify(self, title: str, text: str) -> bool:
+        """A Windows notification (it also stays in the notification centre)."""
+        d = w.NOTIFYICONDATAW(cbSize=ctypes.sizeof(w.NOTIFYICONDATAW), hWnd=self.loop.hwnd, uID=1, uFlags=w.NIF_INFO)
+        d.szInfoTitle, d.szInfo = title[:63], text[:255]
+        return bool(w.shell32.Shell_NotifyIconW(w.NIM_MODIFY, ctypes.byref(d)))
+
     def set_tip(self, tip: str) -> None:
         if tip != self.tip:
             self.tip = tip

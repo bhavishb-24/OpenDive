@@ -13,6 +13,7 @@ import threading
 import time
 
 from ...atspi import Element, snap_point
+from . import privacy
 from . import win32 as w
 
 log = logging.getLogger("opendive.windows.uia")
@@ -136,7 +137,7 @@ class AccessibilitySnapper:
         from ...grounding import UIElement
 
         hwnd = w.user32.GetForegroundWindow() if self.available else 0
-        if not hwnd or w.window_pid(hwnd) == self._me:
+        if not hwnd or w.window_pid(hwnd) == self._me or privacy.is_private(hwnd):
             return []
         clip = w.window_rect(hwnd)
         out = []
@@ -149,7 +150,7 @@ class AccessibilitySnapper:
         if not self.available:
             return px, py, None
         hwnd = w.user32.GetAncestor(w.user32.WindowFromPoint(w.wt.POINT(px, py)), 2)
-        if not hwnd or w.window_pid(hwnd) == self._me:
+        if not hwnd or w.window_pid(hwnd) == self._me or privacy.is_private(hwnd):
             return px, py, None
         els = [Element(*e) for e in self._elements(hwnd, 1500, self.budget_ms / 1000)]
         return snap_point(px, py, els) if els else (px, py, None)

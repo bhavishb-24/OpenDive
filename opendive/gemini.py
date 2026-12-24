@@ -107,6 +107,8 @@ class GeminiActionEngine(ActionEngine):
             mode = "off"
         intent = classify_intent(task) if self.cfg.guide_enforce else "act"
         tools = [*ANNOTATION_TOOLS, *GUIDE_TOOLS] + ([CLICK_ELEMENT_TOOL] if mode == "marks" else [])
+        if self.toolbox is not None:
+            tools += self.toolbox.tools()
         return _TaskCtx(model, mode, intent, tools)
 
     def _gen_config(self, ctx: _TaskCtx, effort: str | None = None):
@@ -114,7 +116,7 @@ class GeminiActionEngine(ActionEngine):
 
         tools = [types.Tool(computer_use=types.ComputerUse(environment=types.Environment.ENVIRONMENT_DESKTOP)),
                  types.Tool(function_declarations=[_decl(t) for t in ctx.tools])]
-        kw: dict = {"system_instruction": GEMINI_PROMPT, "tools": tools,
+        kw: dict = {"system_instruction": GEMINI_PROMPT + (self.toolbox.prompt() if self.toolbox is not None else ""), "tools": tools,
                     "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True)}
         lvl = effort or ("minimal" if self.cfg.speed == "fastest" else "low")
         kw["thinking_config"] = types.ThinkingConfig(thinking_level=lvl)
@@ -303,8 +305,9 @@ class GeminiActionEngine(ActionEngine):
             else:
                 st.stop = TaskResult("denied", "Okay, I won't do that.")
                 return {"status": "denied by user"}
-        if name in {t["name"] for t in (*ANNOTATION_TOOLS, *GUIDE_TOOLS, CLICK_ELEMENT_TOOL)}:
-            item = {"type": "function_call", "name": name, "arguments": json.dumps(_denorm_tool_args(args, st, self)),
+        ours = self.toolbox is not None and self.toolbox.owns(name)
+        if ours or name in {t["name"] for t in (*ANNOTATION_TOOLS, *GUIDE_TOOLS, CLICK_ELEMENT_TOOL)}:
+            item = {"type": "function_call", "name": name, "arguments": json.dumps(args if ours else _denorm_tool_args(args, st, self)),
                     "call_id": call.id}
             before = len(st.calls_out)
             await self._do_function_call(item, st, progress)

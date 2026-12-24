@@ -18,7 +18,7 @@ def headline(state: dict) -> tuple[str, str, bool]:
     if not state:
         return "Starting…", "This takes a few seconds.", False
     if state.get("busy"):
-        return "Working on it", "Move your mouse to take over, or press Esc twice to stop.", True
+        return "Working on it", "Move your mouse to take over, or press Esc twice to stop.", bool(state.get("active"))
     status = state.get("status")
     if state.get("active") and status == bus.CONNECTING:
         return "Connecting…", "This can take up to 15 seconds.", True
@@ -84,7 +84,8 @@ class Home(QWidget):
         self.list = QVBoxLayout(box)
         self.list.setContentsMargins(18, 14, 18, 14)
         self.list.setSpacing(10)
-        self.empty = label("What you say and what OpenDive does shows up here.\n\nTry: “Open Spotify and play something relaxing”",
+        self.empty = label("What you say and what OpenDive does shows up here.\n\nTry: “Open Spotify and play something relaxing”\n"
+                           "“Remind me in 20 minutes to check the oven”\n“When I say start work, open Outlook and Slack”",
                            "info")
         self.list.addWidget(self.empty)
         self.list.addStretch(1)

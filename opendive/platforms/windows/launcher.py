@@ -16,7 +16,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from ...fastpath import FastAction, FastExecutor, parse_fast
+from ...fastpath import FastAction, FastExecutor, normalize, parse_fast
 from . import win32 as w
 
 log = logging.getLogger("opendive.windows.launcher")
@@ -183,8 +183,21 @@ _REDO = ["ctrl", "y"]
 _WINDOW_OPS = {"maximized_vert": w.SW_MAXIMIZE, "windowminimize": w.SW_MINIMIZE}
 
 
+_THING = r"(?: (?:the |my |this )?(?:music|song|track|video|media|playback|podcast))"
+_MEDIA = re.compile(rf"(?:pause|unpause|resume){_THING}|(?P<next>(?:play |skip to )?(?:the )?next (?:song|track)|skip"
+                    rf" (?:this |the )?(?:song|track))|(?P<prev>(?:play |go back to )?(?:the )?(?:previous|last) (?:song|track))")
+_LOCK = re.compile(r"lock (?:my |the |this )?(?:pc|computer|screen|laptop)")
+
+
 def parse_fast_windows(text: str, models: list | None = None, index: AppIndex | None = None) -> FastAction | None:
     """parse_fast with Windows meanings: installed apps first, Windows shortcuts, no X11 tools."""
+    m = _MEDIA.fullmatch(normalize(text))
+    if m:
+        label, key = (("Next", "XF86AudioNext") if m["next"] else ("Previous", "XF86AudioPrev") if m["prev"]
+                      else ("Play / pause", "XF86AudioPlay"))
+        return FastAction(label, "key", [("keys", [key])])
+    if _LOCK.fullmatch(normalize(text)):
+        return FastAction("Locking your PC", "window", [("lock", None)])
     idx = index or INDEX
     fa = parse_fast(text, models, which=lambda _c: None)
     name = _spoken_app(text)
@@ -212,7 +225,6 @@ def parse_fast_windows(text: str, models: list | None = None, index: AppIndex | 
 
 def _spoken_app(text: str) -> str | None:
     from ...commands import classify_intent
-    from ...fastpath import normalize
 
     if classify_intent(text or "") == "guide":
         return None
@@ -242,6 +254,10 @@ class WindowsFastExecutor(FastExecutor):
         return w.window_rect(w.user32.GetForegroundWindow())
 
     def _step(self, op: str, arg) -> bool:
+        if op == "lock":
+            if not w.user32.LockWorkStation():
+                raise RuntimeError("Windows did not lock")
+            return True
         if op != "showwindow":
             return False
         hwnd = w.user32.GetForegroundWindow()

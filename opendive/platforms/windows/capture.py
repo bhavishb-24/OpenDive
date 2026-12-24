@@ -13,6 +13,7 @@ import threading
 import numpy as np
 
 from ...geometry import Region
+from . import privacy
 from . import win32 as w
 
 log = logging.getLogger("opendive.windows.capture")
@@ -63,6 +64,7 @@ class GdiBackend:
     def grab(self) -> np.ndarray:
         with self._lock:
             r, dib = self.region, self._dib
+            private = privacy.areas()                # before and after: the window may be moving
             if dib is None:
                 raise RuntimeError("capture is closed")
             screen = w.user32.GetDC(None)
@@ -81,6 +83,9 @@ class GdiBackend:
                     self._failing = True
                 return self._last
             self._failing = False
+            private += privacy.areas()
+            if private:
+                privacy.paint(dib.pixels, (r.x, r.y), private)
             if self._last is None or not same_pixels(self._last, dib.pixels):
                 self._last = dib.pixels.copy()
             return self._last
@@ -130,4 +135,4 @@ def make_capture_backend(kind: str = "auto", monitor: int = 0, fps: int = 10):
             pass
     b = _MssBackend(monitor)
     b.name = "mss-windows"             # "mss" would switch on the X11 damage watcher
-    return b
+    return privacy.Painted(b)

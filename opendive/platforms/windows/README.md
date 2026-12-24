@@ -17,17 +17,29 @@ Settings → Help → Run check.
 | `video.py` | Software H.264 by default; `video_encoder = "hardware"` tries NVENC, Quick Sync, AMF and Media Foundation. |
 | `tray.py`, `app.py` | Icon and menu next to the clock; start-up, settings reload, monitor changes, `doctor`. |
 | `settings_ui.py`, `home.py` | The window: Home, settings and first-run setup (PySide6), in its own process. |
+| `pages.py` | The Apps, Routines and Privacy pages. |
+| `connections.py` | Connected apps: MCP over HTTPS, OAuth sign-in in the browser, keys encrypted with DPAPI. |
+| `planner.py` | Routines and reminders (`planner.json`). |
+| `files.py` | Finds files (Windows Search, else the usual folders) and opens documents, never programs. |
+| `privacy.py` | Blacks out private windows in every picture. |
+| `toolbox.py` | Offers all of the above to the action model. |
 | `link.py` | Connection between the app and its window: JSON over a named pipe with a random key. |
 | `process.py` | Log file, single instance, start with Windows. |
 | `prompts.py` | Windows wording for the shared model instructions. |
 
 Files on the PC: settings and API key in `%APPDATA%\opendive\config.toml`, log in `%LOCALAPPDATA%\OpenDive\opendive.log`.
+Connected apps are in the first folder too: `connections.json`, `connections.key` and `sign-ins`; only your Windows account can
+decrypt them.
 
 ## Good to know
 
 * The overlay asks Windows to leave it out of screenshots (`SetWindowDisplayAffinity`), so the model sees what is under
   it and your own screenshot tool does not show it either. The log says whether Windows agreed.
 * Windows blocks input to programs that run as administrator and to permission prompts. OpenDive says so when it happens.
+* What OpenDive reads from a connected app goes to the AI model, like a screenshot does. Text from there is treated as
+  untrusted, and changes are asked for unless you switch that off.
+* Private windows are matched by program name or by words in the window title. Where another window lies over a private one,
+  a little more than necessary is black. Taskbar and Alt+Tab previews are not covered.
 * Text recognition is optional: `winget install UB-Mannheim.TesseractOCR` helps the Luna and Gemini models.
 * Click calibration is not needed; it is in the menu if clicks are ever off.
 

@@ -31,7 +31,7 @@ VERBS = {
     "read", "check", "look", "put", "take", "bring", "navigate", "visit", "enter", "fill", "sign", "log", "pause",
     "resume", "refresh", "reload", "zoom", "new", "compose", "email", "book", "buy", "order", "watch", "listen",
     "google", "rename", "empty", "install", "run", "volume", "change", "drop", "pin", "unpin", "sort", "share",
-    "print", "lock", "minimise", "maximise", "subscribe", "like", "skip", "mark", "archive", "star", "upvote",
+    "print", "lock", "remind", "minimise", "maximise", "subscribe", "like", "skip", "mark", "archive", "star", "upvote",
 }
 CORRECTION = re.compile(r"^(?:(?:no+[\s,]+)?wait|no no|nope|no+|actually|sorry|i mean|scratch that|cancel that|forget that|"
                         r"not that|never ?mind that|instead|oops)\b[\s,.!]*(?:(?:actually|i mean|instead)\b[\s,]*)?", re.I)
@@ -41,6 +41,14 @@ _DELIM = re.compile(r"\s*(?:[,;]|\.(?=\s|$)|!|\?)\s*|\s+(?:and then|and also|the
                     r"\s+" + _FILLER + r"\b[\s,.]*|\s+(?=(?:no wait|no no|actually|i mean|scratch that|sorry|instead)\b)", re.I)
 _ONLY_FILLER = re.compile(r"^(?:[\s,.;!?]|" + _FILLER + r"\b|and\b|then\b|so\b)*$", re.I)
 _LEADING_JOIN = re.compile(r"^(?:[\s,.;!?]|" + _FILLER + r"\b|and then\b|and also\b|then\b|after that\b|and\b|so\b|also\b)+", re.I)
+
+# "remind me in ten minutes to call Mom and send the report": what follows is content, not something to do now
+WHOLE = re.compile(r"^(?:(?:hey|ok|okay|please|now|so|also|can you|could you|opendive)[\s,]+)*(?:"
+                   r"remind me\b|set (?:an?|the|my) (?:\w+ )?(?:reminder|timer|alarm)\b|when(?:ever)? i say\b|"
+                   r"(?:every|each) (?:day|morning|noon|afternoon|evening|night|week|weekday|monday|tuesday|wednesday|thursday|"
+                   r"friday|saturday|sunday)\b|in (?:an?|half an|\d+|[a-z]+(?:[ -][a-z]+)?) (?:second|minute|hour)s?\b|"
+                   r"at (?:\d|noon\b|midnight\b|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b)|"
+                   r"tomorrow\b|tonight\b|(?:save|create|make|add|edit|change) (?:an?|this|that|the|my) (?:\w+ )?routine\b)", re.I)
 
 
 @dataclass
@@ -73,6 +81,8 @@ def split_clauses(text: str, final: bool = False) -> list[Clause]:
             continue
         rest = text[m.end():]
         head = text[start:m.start()]
+        if WHOLE.match(text[start:].lstrip(" ,")):
+            break
         if not head.strip() or _ONLY_FILLER.match(head):
             start = m.end()
             pos = m.end()

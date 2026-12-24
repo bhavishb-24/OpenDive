@@ -17,9 +17,21 @@
   `cursor_mode = "shared"` leaves the pointer visible.
 - The pointer no longer flickers: screenshots use the copy mode that does not touch it, and the overlay is only raised
   when another window covers it.
+- **Connected apps** (window → Apps): Notion, Todoist, Linear, GitHub, Zapier (Gmail, Google Calendar, Slack, ...) or any
+  MCP address. Sign in once in the browser; OpenDive then works in the app directly instead of clicking. It asks yes or no
+  before it changes something there (can be switched off per app). Sign-ins are stored encrypted on the PC.
+- **Routines** ("when I say start work, open Outlook and Slack"): run by name, or by themselves at a time of day.
+  **Reminders** ("remind me in 20 minutes to ...", also "in ten minutes, open ..."). Both work while OpenDive is running.
+- **Private apps** (window → Privacy): their windows are blacked out in every picture before it leaves the PC. Password
+  managers are on the list from the start.
+- Finds and opens your files by name; "pause the music", "next song" and "lock my PC" are instant.
+- Typing a request while OpenDive is paused no longer opens the microphone or a voice session.
 - `.github/workflows/tests.yml` runs the tests on Ubuntu and on Windows.
 
 ### Both platforms
+- "Remind me at five to call Mom and send the report" and other requests about later stay one request: the early start no
+  longer runs the second half at once.
+- `ActionEngine.toolbox`: an optional hook with which a platform offers the model more tools.
 - The first-run setup now opens after a fresh install: the `sk-...` placeholder in the sample config counted as a key.
 - Networks that block WebRTC (many VPNs, offices, firewalls): the voice session now continues over a WebSocket
   instead of failing with "GPT-Live did not send session.started within 20 s". No live video on that route; actions

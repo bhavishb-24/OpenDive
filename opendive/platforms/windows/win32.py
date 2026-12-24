@@ -60,7 +60,7 @@ RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD, RI_KEY_BREAK = 0x100
 PROCESS_QUERY_LIMITED_INFORMATION, TOKEN_QUERY = 0x1000, 0x8
 TOKEN_INTEGRITY_LEVEL, SECURITY_MANDATORY_HIGH_RID = 25, 0x3000
 QS_ALLINPUT, MWMO_INPUTAVAILABLE, WAIT_TIMEOUT, PM_REMOVE = 0x4FF, 0x4, 0x102, 1
-NIM_ADD, NIM_MODIFY, NIM_DELETE, NIF_MESSAGE, NIF_ICON, NIF_TIP = 0, 1, 2, 1, 2, 4
+NIM_ADD, NIM_MODIFY, NIM_DELETE, NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 0, 1, 2, 1, 2, 4, 16
 MF_STRING, MF_GRAYED, MF_CHECKED, MF_SEPARATOR, MFT_RADIOCHECK = 0x0, 0x1, 0x8, 0x800, 0x200
 TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_NONOTIFY = 0x100, 0x2, 0x80
 IMAGE_ICON, LR_LOADFROMFILE, LR_DEFAULTSIZE, IDC_ARROW, IDC_HAND, IDI_APPLICATION = 1, 0x10, 0x40, 32512, 32649, 32512
@@ -197,6 +197,11 @@ if IS_WINDOWS:
        ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID)
     _d(user32, "DefWindowProcW", LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
     _d(user32, "CallWindowProcW", LRESULT, ctypes.c_void_p, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+    _d(user32, "GetWindowLongW", ctypes.c_long, wt.HWND, ctypes.c_int)
+    _d(user32, "GetWindowRgnBox", ctypes.c_int, wt.HWND, ctypes.POINTER(wt.RECT))
+    _d(user32, "LockWorkStation", wt.BOOL)
+    _d(user32, "OpenInputDesktop", wt.HANDLE, wt.DWORD, wt.BOOL, wt.DWORD)
+    _d(user32, "CloseDesktop", wt.BOOL, wt.HANDLE)
     _d(user32, "SetWindowLongPtrW", ctypes.c_ssize_t, wt.HWND, ctypes.c_int, ctypes.c_void_p)
     _d(user32, "DestroyWindow", wt.BOOL, wt.HWND)
     _d(user32, "SetWindowPos", wt.BOOL, wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT)
@@ -405,6 +410,14 @@ def top_windows() -> list[int]:
         return True
     user32.EnumWindows(WNDENUMPROC(cb), 0)
     return out
+
+
+def locked() -> bool:
+    """Lock screen or an administrator prompt: nobody can use the desktop now."""
+    d = user32.OpenInputDesktop(0, False, 0x100)         # DESKTOP_SWITCHDESKTOP: refused for the secure desktop
+    if d:
+        user32.CloseDesktop(d)
+    return not d
 
 
 def integrity_level(pid: int | None = None) -> int:
