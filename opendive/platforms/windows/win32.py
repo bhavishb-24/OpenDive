@@ -174,6 +174,8 @@ if IS_WINDOWS:
     _d(user32, "GetAsyncKeyState", ctypes.c_short, ctypes.c_int)
     _d(user32, "GetForegroundWindow", wt.HWND)
     _d(user32, "SetForegroundWindow", wt.BOOL, wt.HWND)
+    _d(user32, "AllowSetForegroundWindow", wt.BOOL, wt.DWORD)
+    _d(user32, "GetWindow", wt.HWND, wt.HWND, wt.UINT)
     _d(user32, "SetFocus", wt.HWND, wt.HWND)
     _d(user32, "GetWindowThreadProcessId", wt.DWORD, wt.HWND, P(wt.DWORD))
     _d(user32, "GetWindowRect", wt.BOOL, wt.HWND, P(wt.RECT))

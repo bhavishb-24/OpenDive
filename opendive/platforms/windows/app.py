@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import signal
 import threading
 import time
@@ -15,7 +16,7 @@ from . import win32 as w
 log = logging.getLogger("opendive.windows")
 
 # config keys that can change while OpenDive runs; anything else restarts it (takes about two seconds)
-LIVE_KEYS = {"speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
+LIVE_KEYS = {"close_to_tray", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
 
 
 def icon_path() -> Path | None:
@@ -46,25 +47,56 @@ def changed_keys(old: Config, new: Config) -> set[str]:
 
 
 class App:
-    def __init__(self, cfg: Config, text_only: bool, dry_run: bool):
+    def __init__(self, cfg: Config, text_only: bool, dry_run: bool, window: bool = False):
         from ...main import Backend
         from .hotkeys import HotkeyManager, pretty_accel
+        from .link import AppLink
         from .overlay import CalibrationBoard, UiLoop, WindowsOverlay, WindowsOverlayUi
         from .tray import TrayIcon
 
+        class Ui(WindowsOverlayUi):
+            """The overlay, and the same news for the window."""
+
+            def set_status(ui, status):
+                super().set_status(status)
+                self.link.update(status=status)
+
+            def set_cost(ui, text):
+                super().set_cost(text)
+                self.link.update(cost=text)
+
+            def caption(ui, who, text):
+                super().caption(who, text)
+                if who == "you":
+                    self.link.say("you", text, more=True, append=True)
+
+            def reply(ui, text, final=True):
+                super().reply(text, final)
+                self.link.say("opendive", text, more=not final)
+
+            def toast(ui, text):
+                super().toast(text)
+                self.link.say("note", text)
+
         self.cfg = cfg
+        self._settings = None
+        self.backend = None
+        self.link = AppLink(self.on_window)
+        if window:
+            self.open_window()               # first, so something is on screen while the rest loads
         self.loop = UiLoop()
         self.overlay = WindowsOverlay(
-            cfg.accent, on_stop=lambda: self.backend.stop_or_end(), on_text=lambda t: self.backend.submit_text(t),
-            on_confirm=lambda ok: self.backend.confirm(ok), show_cost=cfg.show_cost_pill, on_menu=lambda _e: self.menu(True),
+            cfg.accent, on_stop=lambda: self.backend.stop_or_end(), on_text=self.submit,
+            on_confirm=lambda ok: self.backend.confirm(ok), show_cost=cfg.show_cost_pill, on_menu=lambda _e: self.menu(),
             renderer=cfg.overlay_renderer, max_fps=cfg.overlay_max_fps, idle_fps=cfg.overlay_idle_fps,
             ui_scale=cfg.overlay_scale, idle_animation=cfg.overlay_idle_animation, loop=self.loop, monitor=cfg.monitor)
-        self.ui = WindowsOverlayUi(self.overlay)
+        self.ui = Ui(self.overlay)
         self.backend = Backend(cfg, self.ui, text_only=text_only, dry_run=dry_run).start()
         self.overlay.annotations = self.backend.annotations
+        self.backend.on_quit = self.loop.quit
         self.board = CalibrationBoard()
-        self._settings = None
         self._restart = False
+        self._changed_at = 0.0
         self._disk = load_config()
         self._mtime = self._config_mtime()
         self._monitors = w.monitors()
@@ -75,13 +107,15 @@ class App:
         self.hotkeys.ready.wait(3)
         used = self.hotkeys.active
         self.keys = {"listen": pretty_accel(used.get(cfg.hotkey, "")), "text": pretty_accel(used.get(cfg.text_hotkey, ""))}
-        self.tray = TrayIcon(self.loop, icon_path(), self.toggle, lambda: self.menu(False))
+        self.tray = TrayIcon(self.loop, icon_path(), self.open_window, self.menu)
         if self.keys["listen"]:
             self.tray.set_tip(f"OpenDive · {self.keys['listen']} to talk")
         self.loop.listeners[w.WM_DISPLAYCHANGE] = lambda *_: self.loop.later(0.3, self.check_monitors)
         self.loop.listeners[process.WM_SHOW] = lambda *_: self.loop.post(self.show)
         self.loop.every(2.0, self.check_monitors)
         self.loop.every(1.0, self.check_config)
+        self.loop.every(0.1, self.publish)
+        self.publish()
         self.loop.later(3.0, self.log_state)
 
     # -- actions (main thread or hotkey thread)
@@ -89,23 +123,52 @@ class App:
         self.backend.toggle_session()
 
     def show(self) -> None:
-        """OpenDive was launched again while it runs: treat it like the shortcut."""
-        if not self.backend.active:
-            self.backend.start_session()
+        """OpenDive was launched again while it runs."""
+        self.open_window()
 
-    def menu(self, compact: bool) -> None:
+    def submit(self, text: str) -> None:
+        self.link.say("you", text)
+        self.backend.submit_text(text)
+
+    def on_window(self, do: str, value) -> None:
+        """A button in the window (link thread)."""
+        b = self.backend
+        if do == "quit":
+            self.loop.quit() if hasattr(self, "loop") else process.exit_now()
+        elif b is None:
+            return
+        elif do == "toggle":
+            b.toggle_session()
+        elif do == "stop":
+            b.stop_or_end()
+        elif do == "text" and isinstance(value, str) and value.strip():
+            time.sleep(0.25)                 # the window is minimizing: let the one behind it become active
+            self.submit(value.strip()[:4000])
+
+    def publish(self) -> None:
+        b = self.backend
+        self.link.update(active=b.active, busy=bool(b.engine.busy or (b.runner is not None and b.runner.busy)),
+                         listen_key=self.keys["listen"], text_key=self.keys["text"])
+
+    def menu(self) -> None:
         from .tray import menu_items, popup
 
         self.overlay.menu_open = True
         try:
             popup(self.loop, menu_items(self.backend, self.ui.open_text_input, self.calibrate, self.open_settings,
-                                        self.loop.quit, self.keys, compact))
+                                        self.loop.quit, self.keys, self.open_window))
         finally:
             self.overlay.menu_open = False
 
     def open_settings(self) -> None:
-        if self._settings is None or self._settings.poll() is not None:
-            self._settings = process.spawn("settings")
+        self.open_window("general")
+
+    def open_window(self, page: str = "home") -> None:
+        if self.link.connected:
+            w.user32.AllowSetForegroundWindow(0xFFFFFFFF)
+            self.link.send({"show": page})
+        elif self._settings is None or self._settings.poll() is not None:
+            self._settings = process.spawn("settings", env={**self.link.env, "OPENDIVE_PAGE": page})
 
     def calibrate(self, then=None) -> None:
         r = self.backend.capture.region
@@ -151,9 +214,8 @@ class App:
             b.cfg.models, b.cfg.gemini_models = new.models, new.gemini_models
             if diff - LIVE_KEYS:
                 log.info("settings changed (%s): restarting when idle", ", ".join(sorted(diff - LIVE_KEYS)))
-                self._restart = True
-        editing = self._settings is not None and self._settings.poll() is None
-        if self._restart and not editing and not self.busy():
+                self._restart, self._changed_at = True, time.monotonic()
+        if self._restart and time.monotonic() - self._changed_at > 2.5 and not self.busy():
             self.loop.quit()
 
     def busy(self) -> bool:
@@ -182,14 +244,20 @@ class App:
         finally:
             self.hotkeys.stop()
             self.tray.remove()
+            self.resume = self.backend.active
+            self.link.close(restarting=self._restart)
             self.backend.shutdown()
             self.overlay.close()
         return self._restart
 
 
 def run_gui(cfg: Config, text_only: bool, dry_run: bool, calibrate_only: bool = False, background: bool = False) -> int:
+    from .link import ENV
+
+    restarted = ENV in os.environ                 # the window is still open and waits for us
+    resume = os.environ.pop("OPENDIVE_RESUME", "") == "1"
     try:
-        app = App(cfg, text_only, dry_run)
+        app = App(cfg, text_only, dry_run, window=not (background or restarted or calibrate_only))
     except Exception as e:
         log.exception("start-up failed")
         process.error_box(f"OpenDive could not start:\n{str(e)[:300]}\n\nDetails: {process.log_path()}")
@@ -197,14 +265,14 @@ def run_gui(cfg: Config, text_only: bool, dry_run: bool, calibrate_only: bool = 
     signal.signal(signal.SIGINT, lambda *_: app.loop.quit())
     if calibrate_only:
         app.calibrate(then=app.loop.quit)
-    elif background:
-        app.ui.set_status(bus.PAUSED)
-        if app.keys["listen"]:
-            app.ui.toast(f"OpenDive is ready. Press {app.keys['listen']} to talk")
-    else:
+    elif resume:
         app.backend.start_session()
+    else:                                         # never listens before the user asks for it
+        app.ui.set_status(bus.PAUSED)
+        if app.keys["listen"] and not restarted:
+            app.ui.toast(f"OpenDive is ready. Press {app.keys['listen']} to talk")
     if app.run():
-        process.restart()
+        process.restart({**app.link.env, "OPENDIVE_RESUME": "1" if app.resume else "0"})
     return 0
 
 

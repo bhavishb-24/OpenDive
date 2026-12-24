@@ -44,7 +44,7 @@ class GdiBackend:
         self._dib: w.Dib | None = None
         self._last: np.ndarray | None = None
         self._failing = False
-        self.rop = w.SRCCOPY if _srccopy_sees_layered_windows() else w.SRCCOPY | w.CAPTUREBLT
+        self.rop = w.SRCCOPY if _composited() else w.SRCCOPY | w.CAPTUREBLT
         self.refresh()
         self.grab()                      # fail here (-> mss) rather than in the capture thread
 
@@ -92,41 +92,14 @@ class GdiBackend:
                 self._dib = None
 
 
-def _srccopy_sees_layered_windows() -> bool:
-    """CAPTUREBLT makes the user's pointer flicker on every grab. It is only needed where a plain copy of the
-    screen misses layered windows (menus, tooltips), so ask this machine with a 4x4 px probe window."""
-    hwnd = None
+def _composited() -> bool:
+    """Windows 8 and later always compose the desktop, so a plain copy contains every window. The alternative,
+    CAPTUREBLT, hides and shows the mouse pointer around every single grab: it flickers all the time."""
+    on = w.wt.BOOL(False)
     try:
-        m = w.primary_monitor()
-        x, y, n = m.x + m.w - 4, m.y, 4
-        colour = (0x5A, 0xA5, 0x3C, 0xFF)
-        hwnd = w.user32.CreateWindowExW(
-            w.WS_EX_LAYERED | w.WS_EX_TOPMOST | w.WS_EX_TOOLWINDOW | w.WS_EX_NOACTIVATE | w.WS_EX_TRANSPARENT,
-            "Static", None, w.WS_POPUP, x, y, n, n, None, None, None, None)
-        if not hwnd:
-            return False
-        dib = w.Dib(n, n)
-        dib.pixels[:] = colour
-        push_layered(hwnd, dib, x, y)
-        w.user32.ShowWindow(hwnd, w.SW_SHOWNOACTIVATE)
-        if w.dwmapi is not None:
-            w.dwmapi.DwmFlush()
-            w.dwmapi.DwmFlush()
-        dib.pixels[:] = 0
-        screen = w.user32.GetDC(None)
-        with dib.dc() as dc:
-            w.gdi32.BitBlt(dc, 0, 0, n, n, screen, x, y, w.SRCCOPY)
-            w.gdi32.GdiFlush()
-        w.user32.ReleaseDC(None, screen)
-        seen = bool((dib.pixels[1:3, 1:3, :3] == np.array(colour[:3], np.uint8)).all())
-        dib.close()
-        return seen
-    except Exception as e:  # pragma: no cover - host dependent
-        log.debug("layered window probe failed: %s", e)
+        return w.dwmapi is not None and w.dwmapi.DwmIsCompositionEnabled(ctypes.byref(on)) == 0 and bool(on.value)
+    except (AttributeError, OSError):
         return False
-    finally:
-        if hwnd:
-            w.user32.DestroyWindow(hwnd)
 
 
 def push_layered(hwnd, dib, x: int, y: int) -> bool:
@@ -148,6 +121,13 @@ def make_capture_backend(kind: str = "auto", monitor: int = 0, fps: int = 10):
     from ...capture import _MssBackend
 
     w.set_dpi_awareness()
+    if _composited():
+        try:
+            from mss.windows import gdi
+
+            gdi.CAPTUREBLT = 0             # see _composited
+        except (ImportError, AttributeError):
+            pass
     b = _MssBackend(monitor)
     b.name = "mss-windows"             # "mss" would switch on the X11 damage watcher
     return b

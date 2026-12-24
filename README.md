@@ -19,6 +19,7 @@ regenerated with `opendive preview assets/previews`.
    and adds OpenDive to the Start menu and the desktop. If Windows says it protected your PC, choose
    *More info → Run anyway*.
 3. The setup opens: paste your OpenAI API key, allow screen and mouse, done.
+4. The OpenDive window opens. Click **Start talking**, or type what you want done.
 
 | | |
 |---|---|
@@ -27,7 +28,11 @@ regenerated with `opendive preview assets/previews`.
 | **Esc Esc** | stop at once |
 
 Then say "open Spotify", "reply to this email and say Thursday works", or "what does this error mean?".
-Settings are in the menu of the icon next to the clock. To update, download the new version over the old folder and
+While it works, your mouse pointer is hidden and OpenDive's own cursor shows what it does; afterwards your pointer is back
+where you left it. Move the mouse to take over at any moment.
+
+**To quit**, close the window, or right-click the orb or the icon next to the clock and choose *Quit OpenDive*. Settings
+are in the window. To update, download the new version over the old folder and
 run the installer again. To remove it, run `install.ps1 -Uninstall`.
 
 Voice and actions are billed to **your** OpenAI account; the pill shows the running cost. OpenDive acts right away

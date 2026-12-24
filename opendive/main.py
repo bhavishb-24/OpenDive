@@ -57,6 +57,7 @@ class Backend:
                 log.warning("cursor backend failed (%s); using the shared pointer", e)
                 ib = plat.make_input_backend("auto")
         if hasattr(ib, "on_blocked"):
+            ib.on_notice = ui.toast
             ib.on_blocked = lambda title: ui.toast(f"“{title[:40]}” runs as administrator, so Windows blocks OpenDive there")
         self.inp = InputController(ib, p.glide_ms, p.type_delay_ms, on_cursor=ui.agent_cursor, on_action=ui.action_pulse,
                                    snapback=snapback)
@@ -98,6 +99,7 @@ class Backend:
             make_fast = getattr(plat, "make_fast_executor", FastExecutor)
             fast = make_fast(self.inp, cfg.browser) if cfg.fast_path else None
             self.runner = IntentRunner(self.engine, fast, self.capture, ui)
+        self.on_quit = None                      # GUI hook: "quit OpenDive", said or typed
         self.on_settings_changed = None          # GUI hook (tray radio items)
         ui.set_model(self.model_status())
         self.session = None
@@ -302,6 +304,9 @@ class Backend:
         from .commands import parse_command
 
         cmd = parse_command(text, self.model_list(), include_known=self.provider != "gemini")
+        if cmd is not None and cmd.kind == "quit" and self.on_quit is not None:
+            self.loop.call_later(1.2, self.on_quit)
+            return "Closing OpenDive. Bye!"
         if cmd is None:
             return None
         if cmd.kind == "model":
@@ -358,6 +363,8 @@ class Backend:
         except Exception:
             pass
         self.capture.stop()
+        if hasattr(self.inp.b, "close"):
+            self.inp.b.close()
         remove = getattr(self.inp.b, "remove", None)       # MPX master: never leave it behind
         if remove is not None:
             try:

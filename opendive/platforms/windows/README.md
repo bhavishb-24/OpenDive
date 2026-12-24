@@ -8,14 +8,16 @@ Settings → Help → Run check.
 |---|---|
 | `win32.py` | ctypes bindings, monitors, window helpers. The only place with raw structures. |
 | `capture.py` | GDI screen capture. Returns the *same* array while nothing changes, so later stages can skip their work. |
-| `inputs.py` | `SendInput`: exact physical pixels on all monitors, Unicode typing. Your pointer is put back after each click. |
+| `inputs.py` | `SendInput`: exact physical pixels on all monitors, Unicode typing. |
+| `pointer.py`, `cursor_helper.py` | Sharing the one mouse pointer: hidden while OpenDive works, back afterwards, and the user can take it any time. The helper is a tiny process that shows the pointer again even if OpenDive is killed. |
 | `hotkeys.py` | `RegisterHotKey` and, for Esc Esc, Raw Input (no keyboard hook). |
 | `overlay.py`, `entry.py` | One small layered window per sprite, never focused, click-through except for its buttons; the text box. |
 | `accessibility.py` | Exact button positions from UI Automation. |
 | `launcher.py` | Instant commands, volume, `open_target`. Starts only installed apps and web links. |
 | `video.py` | Software H.264 by default; `video_encoder = "hardware"` tries NVENC, Quick Sync, AMF and Media Foundation. |
 | `tray.py`, `app.py` | Icon and menu next to the clock; start-up, settings reload, monitor changes, `doctor`. |
-| `settings_ui.py` | First-run setup and settings (PySide6), in their own process. |
+| `settings_ui.py`, `home.py` | The window: Home, settings and first-run setup (PySide6), in its own process. |
+| `link.py` | Connection between the app and its window: JSON over a named pipe with a random key. |
 | `process.py` | Log file, single instance, start with Windows. |
 | `prompts.py` | Windows wording for the shared model instructions. |
 

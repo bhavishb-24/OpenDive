@@ -258,6 +258,8 @@ class InputController:
         self.on_cursor = on_cursor
         self.on_action = on_action
         self.cancel_event = threading.Event()
+        if hasattr(self.b, "cancel_event"):
+            self.b.cancel_event = self.cancel_event
         self._held_keys: list[str] = []
         self._held_buttons: list[int] = []
         self._seed = 0

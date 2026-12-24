@@ -279,6 +279,7 @@ class WindowsOverlay(Overlay):
         self._hit_rects: list[tuple] = []
         self._order: list[str] = []
         self._tracking = False
+        self._above_us: set[int] = set()
         self.monitor_index = monitor
         self.scale = 1.0
         self.refresh_monitor()
@@ -363,8 +364,29 @@ class WindowsOverlay(Overlay):
                 h.raise_()
 
     def _keep_on_top(self) -> None:
-        if not self.menu_open and self._text_win is None:
+        """Only when something really covers us: moving windows around under the pointer makes it flicker."""
+        if not self.menu_open and self._text_win is None and self._covered():
             self._restack()
+            still = self._covered()              # e.g. another overlay that always wins: don't fight it every second
+            if still:
+                self._above_us.add(still)
+
+    def _covered(self) -> int:
+        mine = {lw.hwnd for lw in (*self._windows.values(), *self._pool, *self._hits)}
+        shown = [lw for lw in self._windows.values() if lw.visible]
+        if not shown:
+            return 0
+        ours = [(*lw.pos, lw.image.shape[1], lw.image.shape[0]) for lw in shown]
+        hwnd, r = shown[0].hwnd, w.wt.RECT()
+        for _ in range(200):                     # walk up the z-order
+            hwnd = w.user32.GetWindow(hwnd, 3)
+            if not hwnd:
+                return 0
+            if hwnd in mine or hwnd in self._above_us or w.is_cloaked(hwnd) or not w.user32.IsWindowVisible(hwnd) or not w.user32.GetWindowRect(hwnd, ctypes.byref(r)):
+                continue
+            if any(r.left < x + wd and r.right > x and r.top < y + h and r.bottom > y for x, y, wd, h in ours):
+                return hwnd
+        return 0
 
     def _apply_input_shape(self, force: bool = False) -> None:
         """One nearly invisible window (alpha 1/255) per clickable rectangle; everything else is click-through."""

@@ -23,12 +23,13 @@ class Item:
 
 
 def menu_items(backend, open_text: Callable, calibrate: Callable, settings: Callable, quit_: Callable,
-               hotkeys: dict[str, str], compact: bool = False) -> list[Item]:
+               hotkeys: dict[str, str], show: Callable | None = None) -> list[Item]:
     """The same menu as on Linux: action model, speed, start/stop, type, calibrate, settings, quit."""
     from ...config import model_info, model_label
 
     gem = getattr(backend, "provider", "openai") == "gemini"
-    out = [Item("Action model" + (" (Gemini)" if gem else ""))]
+    out = [Item("Open OpenDive", show), Item()] if show is not None else []
+    out += [Item("Action model" + (" (Gemini)" if gem else ""))]
     for m in backend.model_list():
         info = model_info(m)
         out.append(Item(f"{info.label}  ({m})" if info else m, lambda m=m: backend.set_model(m),
@@ -44,8 +45,7 @@ def menu_items(backend, open_text: Callable, calibrate: Callable, settings: Call
     out.append(Item("Type a request…" + key("text"), open_text))
     out.append(Item(f"Calibrate clicks for {model_label(backend.active_model())}", calibrate))
     out.append(Item("Settings…", settings))
-    if not compact:
-        out += [Item(), Item("Quit OpenDive", quit_)]
+    out += [Item(), Item("Quit OpenDive", quit_)]
     return out
 
 

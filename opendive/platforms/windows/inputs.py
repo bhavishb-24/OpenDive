@@ -92,11 +92,21 @@ _WHEEL = {4: (w.MOUSEEVENTF_WHEEL, 1), 5: (w.MOUSEEVENTF_WHEEL, -1), 6: (w.MOUSE
 
 class SendInputBackend:
     name = "sendinput"
-    settle_s = 0.03             # snap-back: let the app see the pointer on the target before / after the click
+    settle_s = 0.02             # let the app see the pointer on the target before the click
     dense_drag = True           # drag and drop only starts after real intermediate moves
 
-    def __init__(self, on_blocked: Callable[[str], None] | None = None):
+    def __init__(self, on_blocked: Callable[[str], None] | None = None, hide_pointer: bool = False, share: bool = False):
         w.set_dpi_awareness()
+        self.cancel_event: threading.Event | None = None      # set by InputController: Stop ends a wait for the user
+        self.guard = self.hider = None
+        self._buttons_down = 0
+        if share:
+            from .pointer import CursorHider, PointerGuard
+
+            if hide_pointer:
+                self.hider = CursorHider()
+                self.hider.start()                            # ready before the first click
+            self.guard = PointerGuard(self.pointer, self._move_now, self.hider.set if self.hider else lambda on: None)
         self._lock = threading.Lock()
         self._target: tuple[int, int, float] | None = None
         self._shifted: set[str] = set()
@@ -129,12 +139,42 @@ class SendInputBackend:
     def pointer(self) -> tuple[int, int]:
         return w.cursor_pos()
 
+    @property
+    def on_notice(self):
+        return self.guard.notice if self.guard else None
+
+    @on_notice.setter
+    def on_notice(self, fn) -> None:
+        if self.guard:
+            self.guard.notice = fn
+
+    def task_begin(self) -> None:
+        if self.guard:
+            self.guard.begin()
+
+    def task_end(self) -> None:
+        if self.guard:
+            self.guard.end()
+
+    def close(self) -> None:
+        if self.hider:
+            self.hider.close()
+
     def move(self, x: int, y: int) -> None:
+        if self.guard and not self._buttons_down:
+            self.guard.before_move(self.cancel_event.is_set if self.cancel_event else lambda: False)
+        self._move_now(x, y)
+        if self.guard:
+            self.guard.moved()
+
+    def _move_now(self, x: int, y: int) -> None:
         with self._lock:
             self._send([self._move_event(x, y)])
             self._target = (int(x), int(y), time.monotonic())
 
     def button(self, button: int, down: bool) -> None:
+        if down and self._target is not None:
+            time.sleep(max(0.0, min(self.settle_s, self._target[2] + self.settle_s - time.monotonic())))
         if button in _WHEEL:
             if down:
                 flag, sign = _WHEEL[button]
@@ -152,6 +192,9 @@ class SendInputBackend:
             if t is not None and time.monotonic() - t[2] < 1.0:
                 ev.insert(0, self._move_event(t[0], t[1]))     # same batch: a nudge by the user cannot move the click
             self._send(ev)
+            self._buttons_down = max(0, self._buttons_down + (1 if down else -1))
+        if self.guard:
+            self.guard.moved()
 
     def key(self, ks_name: str, down: bool) -> None:
         vk, ext, shift = resolve_key(ks_name, self._scan)
@@ -210,7 +253,6 @@ def make_input_backend(prefer: str = "auto"):
 
 
 def make_cursor_backend(mode: str = "auto", fallback_apps: list | None = None):
-    """(backend, snapback). Windows has one system pointer: borrow it for the click, then put it back.
-
-    The visible agent cursor is drawn by the overlay. mode "shared" drives the user's pointer directly."""
-    return SendInputBackend(), mode != "shared"
+    """(backend, snapback). Windows has one system pointer: OpenDive moves it for real (menus, hover and drag work),
+    keeps it hidden while a task runs and puts it back afterwards, see pointer.py. "shared" leaves it visible."""
+    return SendInputBackend(share=True, hide_pointer=mode != "shared"), False

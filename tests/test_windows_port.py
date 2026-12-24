@@ -411,3 +411,29 @@ def test_ui_automation_finds_a_button():
         assert abs(e.w - 160) < 60 and abs(e.h - 48) < 30          # DPI scaling may enlarge it
     finally:
         w.user32.PostThreadMessageW(tid[0], w.WM_QUIT, 0, 0)
+
+
+def test_home_page(monkeypatch):
+    pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from opendive.platforms.windows import settings_ui as u
+
+    u.make_app()
+    from opendive.platforms.windows.home import Home
+
+    did = []
+    h = Home(lambda *a: did.append(a), lambda: did.append("aside"))
+    h.edit.setText("hi")
+    h.send()
+    assert not did                                       # the app is still starting
+    h.set_state({"status": "Paused", "active": False, "busy": False, "listen_key": "Ctrl+Shift+Space"})
+    assert h.title.text() == "Ready" and "Ctrl+Shift+Space" in h.sub.text() and h.stop.isHidden()
+    h.send()
+    assert did == ["aside", ("text", "hi")] and h.edit.text() == ""
+    h.set_state({"active": True, "status": "Connecting…"})
+    assert h.title.text() == "Connecting…"
+    h.set_state({"busy": True})
+    assert not h.stop.isHidden()
+    h.add_line({"id": 1, "who": "you", "text": "<b>x"})
+    h.add_line({"id": 1, "who": "you", "text": "<b>x y"})
+    assert len(h.lines) == 1 and "&lt;b&gt;x y" in h.lines[1].text()

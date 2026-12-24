@@ -7,6 +7,7 @@ rendered (render_previews) and tested on any OS.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import threading
 from pathlib import Path
@@ -33,6 +34,7 @@ EXAMPLES = ("“Open Spotify and play something relaxing”", "“Reply to this 
 QSS = """
 * { color: #1D1D1F; }
 QWidget#page, QMainWindow, QScrollArea, QWidget#scroll { background: #F6F5F4; border: none; }
+QFrame#card QScrollArea, QWidget#list { background: transparent; border: none; }
 QLabel { background: transparent; }
 QLabel#hero { font-size: 30px; font-weight: 700; }
 QLabel#title { font-size: 22px; font-weight: 700; }
@@ -548,7 +550,7 @@ def accel_from_event(e) -> str | None:
 
 
 class Settings(QWidget):
-    def __init__(self, store: Store, bridge: Bridge, run_setup):
+    def __init__(self, store: Store, bridge: Bridge, run_setup, home: QWidget | None = None):
         super().__init__()
         self.setObjectName("page")
         self.store, self.bridge, self.run_setup = store, bridge, run_setup
@@ -560,6 +562,9 @@ class Settings(QWidget):
         self.nav.setFixedWidth(180)
         self.nav.setAccessibleName("Settings sections")
         self.stack = QStackedWidget()
+        if home is not None:                       # opened by the running app, see home.py
+            self.nav.addItem("Home")
+            self.stack.addWidget(home)
         for name, build in (("General", self._general), ("OpenAI", self._openai), ("Voice", self._voice),
                             ("Speed", self._speed), ("Gemini", self._gemini), ("Help", self._help)):
             self.nav.addItem(name)
@@ -568,6 +573,11 @@ class Settings(QWidget):
         h.addWidget(self.nav)
         h.addWidget(self.stack, 1)
         self.nav.setCurrentRow(0)
+
+    def open(self, page: str) -> None:
+        for i in range(self.nav.count()):
+            if self.nav.item(i).text().lower() == page:
+                self.nav.setCurrentRow(i)
 
     def _show(self, i: int) -> None:
         self.stack.setCurrentIndex(i)
@@ -619,6 +629,8 @@ class Settings(QWidget):
                  row("Type a request", "", ShortcutButton(self.store, "text_hotkey")),
                  row("Stop at once", "Press Esc twice, say “stop”, or click the stop button.")),
             card(row("Start with Windows", "Waits quietly next to the clock until you press the shortcut.", auto),
+                 row("Keep running when I close the window", "Off: closing the window quits OpenDive.",
+                     self._check("close_to_tray")),
                  row("Replies", "Silent bubbles on the screen, spoken, or both.",
                      self._combo("reply_mode", [("bubbles", "Bubbles"), ("voice", "Voice"), ("both", "Both")])),
                  row("Show the session cost", "Estimate next to the orb.", self._check("show_cost_pill")),
@@ -673,8 +685,8 @@ class Settings(QWidget):
                          self._combo("speed", [("default", "Default"), ("fastest", "Fastest")])),
                      row("Start while I’m still talking", "“Open YouTube, and…” opens YouTube at once.", self._check("early_start")),
                      row("Instant commands", "Apps, sites, scrolling, keys and volume without asking the model.", self._check("fast_path"))),
-                card(row("Mouse pointer", "Give it back puts your pointer where it was after every click.",
-                         self._combo("cursor_mode", [("snapback", "Give it back"), ("shared", "Leave it there")])),
+                card(row("My mouse pointer", "While OpenDive works. It is back where you left it afterwards.",
+                         self._combo("cursor_mode", [("snapback", "Hide it"), ("shared", "Show it")])),
                      row("Video encoder", "Graphics card is experimental; it falls back to the processor.",
                          self._combo("video_encoder", [("auto", "Processor"), ("hardware", "Graphics card")])))]
 
@@ -727,15 +739,57 @@ class Settings(QWidget):
 
 
 class Window(QMainWindow):
-    def __init__(self, store: Store | None = None, onboarding: bool = False):
+    def __init__(self, store: Store | None = None, onboarding: bool = False, link: str = "", page: str = "home"):
         super().__init__()
         self.store, self.bridge = store or Store(), Bridge()
+        self.link = self.home = None
+        self._page, self._busy, self._quitting = page, False, False
+        if link:
+            from .link import WindowLink
+
+            self.link = WindowLink(link, lambda m: self.bridge.call.emit(lambda: self.on_message(m)))
         self.setWindowTitle("OpenDive")
         ico = Path(__file__).with_name("opendive.ico")
         self.setWindowIcon(QIcon(str(ico)) if ico.exists() else QIcon(orb(64, 1.0)))
         self.closes_after_setup = onboarding
         self.setup = self.settings = None
         self.show_setup() if onboarding else self.show_settings()
+        if self.link is not None:
+            self.link.start()
+
+    # -- the running app (only when it opened this window)
+    def on_message(self, m: dict) -> None:
+        if "state" in m and self.home is not None:
+            self.home.set_state(m["state"])
+            busy = bool(m["state"].get("busy", self._busy))
+            if busy and not self._busy:              # never cover, or be clicked by, the work OpenDive is doing
+                self.step_aside()
+            self._busy = busy
+        if "log" in m and self.home is not None:
+            self.home.add_line(m["log"])
+        if "show" in m:
+            self.come_forward(m["show"])
+        if m.get("bye") or m.get("lost"):
+            self._quitting = True
+            self.close()
+
+    def step_aside(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.showMinimized()
+
+    def come_forward(self, page: str = "") -> None:
+        if page and self.settings is not None:
+            self.settings.open(page)
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        if sys.platform == "win32" and self.link is not None:
+            from . import win32
+
+            win32.exclude_from_capture(int(self.winId()))     # OpenDive looks at your windows, not at its own
 
     def show_setup(self) -> None:
         self.setup = Onboarding(self.store, self.bridge)
@@ -747,7 +801,16 @@ class Window(QMainWindow):
         self.resize(700, 640)
 
     def show_settings(self) -> None:
-        self.settings = Settings(self.store, self.bridge, self.show_setup)
+        if self.link is not None:
+            from .home import Home
+
+            old = self.home
+            self.home = Home(self.link.do, self.step_aside)
+            if old is not None:
+                self.home.set_state(old.state)
+        self.settings = Settings(self.store, self.bridge, self.show_setup, self.home)
+        if self.home is not None:
+            self.settings.open(self._page)
         self.setup = None
         self.setCentralWidget(self.settings)
         self.setMinimumSize(700, 520)
@@ -763,6 +826,9 @@ class Window(QMainWindow):
 
     def closeEvent(self, e) -> None:
         self._stop_mic()
+        if self.link is not None and not self._quitting and not self.store.get("close_to_tray"):
+            self._quitting = True
+            self.link.do("quit")
         super().closeEvent(e)
 
 
@@ -782,7 +848,10 @@ def make_app() -> QApplication:
 
 def run_settings(onboarding: bool = False) -> int:
     app = make_app()
-    win = Window(onboarding=onboarding)
+    from .link import ENV
+
+    win = Window(onboarding=onboarding, link=os.environ.pop(ENV, "") if not onboarding else "",
+                 page=os.environ.get("OPENDIVE_PAGE", "home"))
     win.show()
     win.raise_()
     win.activateWindow()
@@ -811,5 +880,17 @@ def render_previews(out_dir: str | Path, config: Path) -> list[Path]:
     for i in range(w.settings.nav.count()):
         w.settings.nav.setCurrentRow(i)
         snap(w, f"settings-{w.settings.nav.item(i).text().lower()}")
+    w.close()
+    w = Window(Store(config), link="none|00")
+    w.show()
+    demo = {"status": "Paused", "active": False, "busy": False, "listen_key": "Ctrl+Shift+Space", "cost": "Session cost · $0.00"}
+    w.on_message({"state": demo})
+    snap(w, "home-1-ready")
+    for i, (who, text) in enumerate((("you", "Open Spotify and play something relaxing"), ("opendive", "Playing “Peaceful Piano” 🎹"),
+                                     ("you", "Where do I turn on dark mode?"), ("opendive", "Right here, under Colors.")), 1):
+        w.on_message({"log": {"id": i, "who": who, "text": text}})
+    w.on_message({"state": {"active": True, "status": "Listening", "cost": "Session cost · $0.04"}})
+    snap(w, "home-2-listening")
+    w._quitting = True
     w.close()
     return made

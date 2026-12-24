@@ -8,6 +8,15 @@
   and settings window. Linux keeps its own code; `opendive/platforms` picks the right one.
 - Shortcuts on Windows: Ctrl+Shift+Space to talk, Ctrl+Alt+Space to type. If another app owns one, OpenDive takes a
   free one and says so.
+- OpenDive opens with a window: what it is doing, Start / Stop, a box to type requests, recent activity, session cost,
+  the settings and Quit. It listens only after you press Start or the shortcut. The window minimizes while OpenDive works.
+- Closing the window quits OpenDive (Settings → General → "Keep running when I close the window" changes that). "Quit
+  OpenDive" is also in the menu of the orb and of the tray icon, and can be said or typed.
+- One mouse for two: while OpenDive works, your pointer is hidden and only its own cursor is visible; afterwards yours is
+  back where you left it. Move the mouse and you have it at once: OpenDive waits, and stops if you keep it.
+  `cursor_mode = "shared"` leaves the pointer visible.
+- The pointer no longer flickers: screenshots use the copy mode that does not touch it, and the overlay is only raised
+  when another window covers it.
 - `.github/workflows/tests.yml` runs the tests on Ubuntu and on Windows.
 
 ### Both platforms

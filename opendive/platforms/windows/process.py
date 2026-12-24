@@ -106,9 +106,14 @@ def spawn(*args: str, env: dict | None = None, wait: bool = False) -> subprocess
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
 
 
-def restart() -> None:
+def restart(env: dict | None = None) -> None:
     release_single_instance()
-    spawn(env={RESTART_ENV: "1"})
+    spawn(env={RESTART_ENV: "1", **(env or {})})
+
+
+def exit_now() -> None:
+    """Quit was clicked before there is anything to shut down."""
+    os._exit(0)
 
 
 # ---- start at sign-in (per user, no administrator rights)
