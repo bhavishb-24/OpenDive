@@ -1,1 +1,6 @@
+# Every file is owned by the project creator; their review is required to merge into main.
 * @bhavishb-24
+
+# Platform folders: add your friend as a second owner by replacing the placeholder, e.g.
+# /opendive/platforms/windows/ @bhavishb-24 @friend-username
+# /opendive/platforms/macos/   @bhavishb-24 @friend-username
