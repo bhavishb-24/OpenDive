@@ -13,6 +13,97 @@ scrolls and draws on screen for you, with a breathing orb and a "Listening" pill
 More renders (state cluster, guide pointer, bubbles, drawings, animation strips): `assets/previews/`,
 regenerated with `opendive preview assets/previews`.
 
+## What's new in v0.4
+
+* **Live plan in the pill.** Multi-step tasks grow a tiny checklist under the Working pill (up to 4 rows, Ember
+  accents): the current step has a soft pulsing dot, finished steps get a check and fade, a failed step gets a small
+  red mark, and it folds away when the task ends. Steps come from the action model's new `update_plan` tool (labels
+  of six words or fewer) or from a skill's own step names during replay. Instant commands never show a plan. It only
+  animates during transitions (the active dot pulses at ≤ 10 fps), so it costs almost no CPU.
+
+  ![live plan](../assets/previews-v04/pill-live-plan.png)
+
+* **Teach mode.** Say or type **"watch me"** (or **"teach: export invoice"**), do the task once, then say
+  **"done, call it export invoice"**. The pill shows **Recording…** in Ember. OpenDive records your clicks, keys
+  and scrolls, a screenshot every 2 s, and for every click *what* you clicked: the AT-SPI name and role, nearby
+  OCR text, a small image of the target and the window it was in. Later, **"do export invoice"** (or pick it in
+  the command palette) replays it. Each click is found again on the current screen: AT-SPI name/role first, then
+  OCR text, then an image match. If none of those finds it, the action model does that one step from its recorded
+  description. **Recorded coordinates are never clicked blind.** Skills are saved as
+  `~/.config/opendive/skills/<name>.json`. You can list and delete them under Settings → Skills, or say
+  "list my skills" / "delete skill …". Recording needs X11; replaying also works on Wayland.
+* **Command palette.** **Super+Space** (`palette_hotkey`; also in the tray and pill menus) opens a Spotlight-style
+  box in the middle of the screen, in the same Ember glass style. It shows your recent commands and saved skills:
+  ↑↓ to choose, Enter to send, Esc to close. It takes keyboard focus only while it's open and gives focus back to
+  the window you were in before it sends your request, so typing carries on where it was. If you click somewhere
+  else instead, it just closes and doesn't grab focus back. Replies are the usual silent bubbles.
+
+  ![command palette](../assets/previews-v04/command-palette.png)
+
+* **Daily spend cap.** `daily_spend_cap_usd = 2.00` (0 turns it off). Spending is tracked across sessions in
+  `~/.config/opendive/usage.json` and resets at local midnight. At 80% you get a quiet bubble. At 100% the live
+  session stops and new tasks are refused (with a bubble pointing to Settings) until midnight or until you raise
+  the cap. Gemini has no prices configured, so for Gemini the cap counts tokens instead (`daily_token_cap`).
+  Settings → General shows today's spend with a progress bar.
+
+  ![teach mode and spend cap](../assets/previews-v04/teach-recording-and-spend-cap.png)
+
+* **Settings in Light and Dark.** Pick **System / Light / Dark** in Settings → General. "System" follows GTK's
+  prefer-dark setting, a `*-dark` GTK/XFCE theme (for example Greybird-dark) or GNOME's colour scheme. Every text
+  colour on every page now passes WCAG AA (≥ 4.5:1 for body text, ≥ 3:1 for large text, icons, switches and field
+  borders); a test checks all of them. Ember itself (2.9:1 on white) is no longer used for small text, and
+  selected items and primary buttons use a deeper Ember. Title-only rows are now aligned with their controls.
+  **GPT-6.1 Terra is marked "Recommended"** in every model picker (settings, tray, pill menu).
+
+  | Light | Dark |
+  |---|---|
+  | ![settings light](../assets/previews-v04/settings-light-general.png) | ![settings dark](../assets/previews-v04/settings-dark-general.png) |
+
+* **Wayland** (see the Wayland section), plus `opendive ctl toggle|palette|text|stop`, a command you can bind to a key in any desktop.
+
+## Wayland (v0.4)
+
+OpenDive switches to its Wayland path by itself when `XDG_SESSION_TYPE=wayland`. X11 sessions (like Xubuntu /
+XFCE) behave exactly as before.
+
+| Piece | How on Wayland | Fallback |
+|---|---|---|
+| Screen capture | xdg-desktop-portal **ScreenCast** + PipeWire (GStreamer `pipewiresrc`). You're asked once; the portal's restore token is saved in `~/.config/opendive/portal.json` | – |
+| Mouse / keyboard | **RemoteDesktop** portal (GNOME, KDE) | `/dev/uinput` via python-evdev (wlroots); `opendive doctor` prints the udev rule / group fix |
+| Overlay | **gtk-layer-shell** overlay layer, click-through (sway, Hyprland, KDE, …) | **XWayland** (`GDK_BACKEND=x11` for the overlay only), used on GNOME |
+| Global hotkeys | **GlobalShortcuts** portal (KDE, GNOME 48+) | bind `opendive ctl toggle` / `opendive ctl palette` as custom shortcuts |
+| Click snapping | AT-SPI (unchanged; it runs over D-Bus) | – |
+
+Honest limits:
+* **GNOME** has no layer-shell, so the overlay runs under XWayland. It stays above normal windows and lets clicks
+  through, but not above full-screen apps, and it can look soft with fractional scaling. A GNOME Shell extension
+  would fix this, but it isn't included: it would have to be maintained for every GNOME release.
+* Wayland doesn't let apps watch global keys, so **double-Esc stop** and **teach-mode recording** are X11-only.
+  Say "stop" or use the pill's stop button; replaying skills works.
+* Portal input moves your real pointer (there's no second cursor or snap-back), so the Ember cursor is drawn by the
+  overlay only. The uinput fallback types with a US layout.
+* Scaled outputs: portal coordinates are assumed to be 1:1 with the captured stream (no fractional-scale mapping
+  yet). Not yet tested on real GNOME/KDE/sway hardware; the selection logic and portal messages are unit-tested
+  with a fake portal.
+
+`opendive doctor` shows a Wayland section listing what was picked, what's missing and the command to fix each piece.
+
+## Upgrading from v0.3 (non-destructive)
+
+```bash
+cd /tmp && rm -rf opendive && unzip -q ~/Downloads/opendive-v0.4.zip       # wherever you saved the zip
+rsync -a --exclude .venv /tmp/opendive/ ~/Downloads/opendive/
+cd ~/Downloads/opendive && ./install.sh
+opendive version                # 0.4.0
+opendive doctor
+```
+
+* Your config is kept (with a dated backup next to it). Only the new v0.4 keys are added: `daily_spend_cap_usd`
+  (2.00), `settings_theme` ("system"), `palette_hotkey` ("<Super>space") and `live_plan` (true).
+  `cursor_mode` stays `snapback` and the action model stays `gpt-6.1-terra`.
+* If Super+Space is already used by your desktop (XFCE doesn't use it by default), change it under
+  Settings → Shortcuts → Command palette.
+
 ## What's new in v0.3
 
 * **Starts while you're still talking.** "open youtube, ummm…" — YouTube is already opening during the "ummm";

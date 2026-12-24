@@ -125,7 +125,13 @@ class Overlay:
 
         screen = Gdk.Screen.get_default()
         self.screen = screen
-        self.win = Gtk.Window(type=Gtk.WindowType.POPUP)   # override-redirect: above normal windows, no WM frame/shadow
+        from .platforms.linux.wayland import apply_layer_shell, layer_shell_usable
+
+        self.layer_shell = layer_shell_usable()            # v0.4: native Wayland (wlroots / KDE); False on X11
+        # X11: override-redirect POPUP above normal windows, no WM frame/shadow. Layer-shell needs a toplevel.
+        self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL if self.layer_shell else Gtk.WindowType.POPUP)
+        if self.layer_shell:
+            self.layer_shell = apply_layer_shell(self.win)
         self.win.set_app_paintable(True)
         visual = screen.get_rgba_visual()
         self.composited = bool(visual is not None and screen.is_composited())
@@ -808,7 +814,16 @@ class OverlayUi(bus.NullUi):
             pass
         return self._scale_cache
 
+    sticky = None
+
+    def set_sticky_status(self, status):
+        self.sticky = status
+        self.set_status(status or bus.LISTENING)
+
     def set_status(self, status):
+        if self.sticky and status != bus.PAUSED:
+            status = self.sticky                 # v0.4: "Recording…" stays up while you demonstrate
+
         def f():
             self.o.status = status
             if self.o.scene is not None:
@@ -868,7 +883,7 @@ class OverlayUi(bus.NullUi):
                 self.o.ripples.append((now, x, y))
                 if self.o.scene is not None:
                     self.o.scene.ripples.append((now, x / s, y / s))
-            if self.o.status not in (bus.CONFIRM,):
+            if self.o.status not in (bus.CONFIRM,) and not self.sticky:
                 self.o.status = bus.WORKING
                 if self.o.scene is not None:
                     self.o.scene.set_status(bus.WORKING, now)
@@ -899,6 +914,28 @@ class OverlayUi(bus.NullUi):
                 self.o.toast_text = text
                 self.o.toast_until = time.monotonic() + min(12.0, 2.6 + 0.055 * len(text))
         self._idle(f)
+
+    def set_plan(self, plan):
+        """v0.4 live plan under the pill (None collapses it). Copied here: the engine keeps mutating its plan."""
+        import copy
+
+        plan = copy.deepcopy(plan)
+
+        def f():
+            sc = self.o.scene
+            if sc is None:
+                return
+            now = time.monotonic()
+            sc.set_plan(plan, now)
+            if sc.plan_close_at != float("inf"):      # wake the frame loop for the collapse even at 0 idle fps
+                self.GLib.timeout_add(int((sc.plan_close_at - now) * 1000) + 20, lambda: (self.o.kick(), False)[1])
+        self._idle(f)
+
+    palette_opener = None              # set by main.run_gui (command palette lives in palette.py)
+
+    def open_palette(self):
+        if self.palette_opener is not None:
+            self._idle(self.palette_opener)
 
     def set_level(self, level):
         self.o.level = 0.8 * self.o.level + 0.2 * float(level)

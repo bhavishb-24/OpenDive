@@ -35,7 +35,7 @@ then, in the window that opens:
 
 to update, run `git pull` and `./install-mac.sh` again. to remove it, run `./install-mac.sh --uninstall`.
 
-on ubuntu? the steps are in [docs/linux.md](docs/linux.md).
+on ubuntu (x11 or wayland)? the steps are in [docs/linux.md](docs/linux.md). new in v0.4: a live plan in the pill, teach mode ("watch me"), a super+space command palette, a daily spend cap, wayland, and light/dark settings.
 
 ## how to use it
 

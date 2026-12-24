@@ -62,6 +62,7 @@ class Layout:
     cost_x: Rect | None
     yes: Rect | None
     no: Rect | None
+    plan: Rect | None = None          # v0.4 live checklist under the pill (current, possibly half-open, size)
 
     def hit_rects(self) -> list[Rect]:
         """Only these receive clicks; everything else is click-through (same set as v0.1)."""
@@ -69,7 +70,7 @@ class Layout:
 
     def bottom(self) -> float:
         b = self.pill.y + self.pill.h
-        for r in (self.cost, self.yes, self.no):
+        for r in (self.cost, self.yes, self.no, self.plan):
             if r is not None:
                 b = max(b, r.y + r.h)
         return b
@@ -84,7 +85,7 @@ def cost_width(text_w: float) -> float:
 
 
 def compute_layout(mon_x: int, mon_y: int, mon_w: int, pill_text_w: float, cost_text_w: float | None,
-                   confirm: bool = False, ui_scale: float = 1.0) -> Layout:
+                   confirm: bool = False, ui_scale: float = 1.0, plan_w: float = 0.0, plan_h: float = 0.0) -> Layout:
     """Pure geometry (unit-tested). Monitor = the primary monitor the orb sits on."""
     k = ui_scale
     cx = mon_x + mon_w / 2.0
@@ -99,7 +100,10 @@ def compute_layout(mon_x: int, mon_y: int, mon_w: int, pill_text_w: float, cost_
     inset = (ph - sd) / 2
     stop = Rect(pill.x + pill.w - inset - sd, pill.y + inset, sd, sd)
     y = pill.y + ph + 6 * k
-    cost = cost_x = yes = no = None
+    cost = cost_x = yes = no = plan = None
+    if plan_h > 0.5:
+        plan = Rect(cx - plan_w * k / 2, y, plan_w * k, plan_h * k)
+        y += plan_h * k + 6 * k
     if confirm:
         bw, bh = 58 * k, 26 * k
         yes = Rect(cx - bw - 4 * k, y, bw, bh)
@@ -110,7 +114,7 @@ def compute_layout(mon_x: int, mon_y: int, mon_w: int, pill_text_w: float, cost_
         ch = COST_H * k
         cost = Rect(cx - cw / 2, y, cw, ch)
         cost_x = Rect(cost.x + 4 * k, cost.y + 2 * k, 26 * k, ch - 4 * k)
-    return Layout(orb, pill, stop, cost, cost_x, yes, no)
+    return Layout(orb, pill, stop, cost, cost_x, yes, no, plan)
 
 
 # --------------------------------------------------------------------------- easing
@@ -271,6 +275,12 @@ class OverlayScene:
         self._orb_cache: dict = {}
         self.ripples: list[tuple[float, int, int]] = []
         self.layout: Layout | None = None
+        # v0.4 live plan
+        self.plan = None                    # plan.Plan currently shown (kept while collapsing)
+        self._plan_open = Tween(0.0, 0.26, ease_in_out)
+        self._plan_rows: dict[int, tuple[str, Tween]] = {}
+        self.plan_close_at = math.inf
+        self.PLAN_HOLD = 1.3                # finished plan stays visible this long, then collapses
 
     # ------------------------------------------------------------------ state setters
     def appear(self, now: float) -> None:
@@ -291,7 +301,47 @@ class OverlayScene:
             tw.set(1.0, now)
             self._texts.append([status, tw])
             self._texts = self._texts[-3:]
-        self._width.set(self.skin.measure(status, 13.0, "medium"), now)
+        self._width.set(self.skin.status_text_w(status), now)
+
+    def set_plan(self, plan, now: float) -> None:
+        """Show / update / finish the checklist. None collapses it; a finished plan collapses after PLAN_HOLD."""
+        if plan is None or not getattr(plan, "steps", None):
+            self._plan_open.set(0.0, now)
+            self.plan_close_at = math.inf
+            return
+        import copy
+
+        self.plan = copy.deepcopy(plan)     # the engine mutates its own copy from another thread
+        for i, st in enumerate(self.plan.steps):
+            prev = self._plan_rows.get(i)
+            if prev is None or prev[0] != st.status:
+                tw = Tween(1.0, 0.3) if prev is None else prev[1]
+                tw.set(0.55 if st.status == "done" else 1.0, now)
+                self._plan_rows[i] = (st.status, tw)
+        if self._plan_open.b < 1.0:
+            self._plan_open.set(1.0, now)
+        self.plan_close_at = now + self.PLAN_HOLD if self.plan.outcome else math.inf
+
+    def _plan_geometry(self, now: float):
+        if now >= self.plan_close_at:
+            self.plan_close_at = math.inf
+            self._plan_open.set(0.0, now)
+        k_open = self._plan_open.value(now)
+        if self.plan is None or k_open <= 0.01:
+            if self.plan is not None and self._plan_open.b == 0.0 and not self._plan_open.active(now):
+                self.plan, self._plan_rows = None, {}
+            return None
+        from .plan import MAX_VISIBLE
+
+        win = self.plan.window(MAX_VISIBLE)
+        w, h = self.skin.plan_size([s.label for _, s in win])
+        return win, w, h, k_open
+
+    def plan_animating(self, now: float) -> bool:
+        if self._plan_open.active(now) or any(tw.active(now) for _, tw in self._plan_rows.values()):
+            return True
+        return self.plan is not None and self._plan_open.b > 0 and any(
+            s.status == "active" for s in self.plan.steps) and not self.plan.outcome
 
     def set_task_cursor(self, on: bool, now: float) -> None:
         self.cursor_task = bool(on)
@@ -379,6 +429,9 @@ class OverlayScene:
     def transitions_active(self, now: float) -> bool:
         if self.appear_t0 is not None and now - self.appear_t0 < 0.5:
             return True
+        if self._plan_open.active(now) or any(tw.active(now) for _, tw in self._plan_rows.values()) or \
+                now >= self.plan_close_at:
+            return True
         tws = [self._width, self.stop_hover, self.stop_press, self.cost_hover, self.cost_x_hover, self._tooltip]
         tws += [t[1] for t in self._texts] + list(self._m.values())
         if any(t.active(now) for t in tws):
@@ -400,7 +453,7 @@ class OverlayScene:
         S = self.scale
         k = self.ui_scale
         if not self._width_init:
-            self._width.snap(sk.measure(self.status, 13.0, "medium"))
+            self._width.snap(sk.status_text_w(self.status))
             self._texts = [[self.status, Tween(1.0, 0.18)]]
             st = MOTION[state_key(self.status)]
             for name, tw in self._m.items():
@@ -409,8 +462,10 @@ class OverlayScene:
         mx, my, mw = self.mon
         text_w = self._width.value(now)
         cost_w = sk.measure(self.cost_label, 12.0, "medium") if self.cost_label else None
+        pg = self._plan_geometry(now)
         L = compute_layout(mx, my, mw, text_w * k, cost_w * k if cost_w is not None else None,
-                           confirm=self.confirm_text is not None, ui_scale=k)
+                           confirm=self.confirm_text is not None, ui_scale=k,
+                           plan_w=pg[1] if pg else 0.0, plan_h=(pg[2] * pg[3]) if pg else 0.0)
         self.layout = L
         items: list[DrawItem] = []
         op = self._appear_op(now)
@@ -464,6 +519,25 @@ class OverlayScene:
                 cv.restore()))
         items.append(DrawItem("pill", self._cached("pill", sig, mk_pill), p))
 
+        # v0.4 live plan (one cached sprite; the active dot pulses on 8 quantised phases at the idle frame rate)
+        if pg is not None and L.plan is not None:
+            win, pw, ph_full, k_open = pg
+            rows = tuple((s.label, s.status, round(self._plan_rows.get(i, (None, Tween(1.0)))[1].value(now), 2))
+                         for i, s in win)
+            phase = (int(now * 8 / 1.6) % 8) / 8.0 if any(s.status == "active" for _, s in win) else 0.0
+            more_above, more_below = win[0][0] > 0, win[-1][0] < len(self.plan.steps) - 1
+            pr = Rect(L.plan.x, L.plan.y, L.plan.w, ph_full * k).inflate(SHADOW_PAD * k)
+            sig = (rows, round(k_open, 2), phase, more_above, more_below, round(L.plan.x, 1), round(L.plan.y, 1), S, k)
+            plan_rect = L.plan
+
+            def mk_plan():
+                return sk.render_sprite(pr.x, pr.y, pr.w, pr.h, S, lambda cv: (
+                    cv.save(), _scale_about(cv, k, plan_rect, anchor=(plan_rect.x + plan_rect.w / 2, plan_rect.y)),
+                    sk.paint_plan(cv, plan_rect.x + (plan_rect.w - plan_rect.w / k) / 2, plan_rect.y, plan_rect.w / k,
+                                  list(rows), k_open, self.accent, phase, more_above, more_below),
+                    cv.restore()))
+            items.append(DrawItem("plan", self._cached("plan", sig, mk_plan), pr))
+
         # confirm buttons (OpenAI safety checks only)
         if L.yes is not None and L.no is not None:
             r = L.yes.union(L.no).inflate(SHADOW_PAD)
@@ -475,7 +549,7 @@ class OverlayScene:
         if self.cost_label and L.cost is not None:
             c = L.cost
             r = c.inflate(SHADOW_PAD)
-            sig = (self.cost_label, round(c.w, 1), round(self.cost_x_hover.value(now), 2), round(op, 2), S, k)
+            sig = (self.cost_label, round(c.w, 1), round(c.y, 1), round(self.cost_x_hover.value(now), 2), round(op, 2), S, k)
             label = self.cost_label
             items.append(DrawItem("cost", self._cached("cost", sig, lambda: sk.render_sprite(
                 r.x, r.y, r.w, r.h, S, lambda cv: (cv.save(), _scale_about(cv, k, c, anchor=(c.x + c.w / 2, c.y)),
@@ -488,7 +562,7 @@ class OverlayScene:
             if ta > 0.01 and self.model_label:
                 tw = sk.measure(self.model_label, 11.5, "medium") + 16
                 tr = Rect(c.x + c.w / 2 - tw / 2, c.y + c.h + 6, tw, 22).inflate(10)
-                sig = (self.model_label, round(ta, 2), S)
+                sig = (self.model_label, round(ta, 2), round(tr.y, 1), S)
                 items.append(DrawItem("tooltip", self._cached("tooltip", sig, lambda: sk.render_sprite(
                     tr.x, tr.y, tr.w, tr.h, S, lambda cv: sk.paint_tooltip(cv, c.x + c.w / 2, c.y + c.h + 6,
                                                                           self.model_label, ta))), tr))
@@ -543,6 +617,8 @@ class OverlayScene:
             return max_fps
         if self._level_s > 0.02:
             return idle_fps
+        if self.plan_animating(now):
+            return min(idle_fps, 10)          # the active step's dot pulses gently; nothing else redraws
         if state_key(self.status) not in ("paused", "ready"):
             # v0.3: idle "Listening" breathing is drawn from cached sprites; off entirely -> 0 fps
             return idle_fps if self.idle_animation else 0

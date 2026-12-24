@@ -13,6 +13,7 @@ log = logging.getLogger("opendive.ui")
 # Pill states (as in Skydive): Listening, Thinking, Working…, Paused
 LISTENING, THINKING, WORKING, PAUSED, CONNECTING, CONFIRM = (
     "Listening", "Thinking", "Working…", "Paused", "Connecting…", "Confirm?")
+RECORDING = "Recording…"          # v0.4 teach mode ("watch me")
 READY = "Ready"          # connected, microphone closed (tap to talk, text mode)
 
 
@@ -32,6 +33,10 @@ class NullUi:
     def set_overlay_hidden(self, hidden: bool) -> None: ...       # hide the cluster (e.g. during calibration)
     # v0.3
     def task_cursor(self, on: bool) -> None: ...                  # OpenDive's own cursor fades in/out with tasks
+    # v0.4
+    def set_plan(self, plan) -> None: ...                         # live checklist under the pill (plan.Plan | None)
+    def open_palette(self) -> None: ...                           # command palette (typed box)
+    def set_sticky_status(self, status: str | None) -> None: ...  # e.g. "Recording…" wins over Listening/Working
 
     def exclusion_rects(self) -> list[tuple[float, float, float, float]]:
         """Screen rects covered by OpenDive's own UI (excluded from element detection)."""
@@ -71,7 +76,8 @@ class RecordingUi(NullUi):
 
     def __getattribute__(self, name):
         if name in ("set_status", "set_cost", "agent_cursor", "action_pulse", "ask_confirmation", "toast", "caption",
-                    "reply", "set_model", "set_overlay_hidden", "task_cursor"):
+                    "reply", "set_model", "set_overlay_hidden", "task_cursor", "set_plan",
+                    "set_sticky_status"):
             calls = object.__getattribute__(self, "calls")
             return lambda *a: calls.append((name, *a))
         return object.__getattribute__(self, name)

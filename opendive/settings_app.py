@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import __version__
-from .config import (EMBER, KNOWN_MODELS, Config, config_dir, config_path, load_config, model_label,
+from .config import (EMBER, KNOWN_MODELS, Config, config_dir, config_path, is_recommended, load_config, model_label,
                      persist_settings)
 
 log = logging.getLogger("opendive.settings")
@@ -28,6 +28,7 @@ FONT_DIR = Path(__file__).resolve().parent / "data" / "fonts"
 
 SECTIONS = [
     ("general", "General", "⚙"),
+    ("skills", "Skills", "✦"),
     ("provider", "Provider & Models", "◎"),
     ("keys", "API keys", "⚷"),
     ("voice", "Voice & Replies", "◉"),
@@ -38,58 +39,209 @@ SECTIONS = [
     ("about", "About", "ℹ"),
 ]
 
-CSS = """
+# v0.4: light / dark palettes. Every text token is checked against its background for WCAG AA in
+# tests/test_v04_settings.py (>= 4.5:1 body text, >= 3:1 large text and UI component boundaries).
+PALETTES: dict[str, dict[str, str]] = {
+    "light": {
+        "bg": "#F6F5F4", "text": "#1D1D1F", "sidebar": "#ECEAE8", "sidebar_border": "rgba(0,0,0,0.09)",
+        "card": "#FFFFFF", "card_border": "rgba(0,0,0,0.08)", "card_shadow": "rgba(0,0,0,0.05)",
+        "muted": "#5E5E64", "card_title": "#636369", "nav_label": "#2A2A2E", "hover": "rgba(0,0,0,0.05)",
+        "sel_bg": "#C4401F", "on_accent": "#FFFFFF", "accent_ui": "#E0522D", "accent_text": "#B93A1F",
+        "accent_soft": "rgba(224,82,45,0.12)", "ok": "#1A7F37", "bad": "#C5221F",
+        "seg_bg": "#E4E2E0", "seg_text": "#2F2F33", "seg_hover": "#D9D7D5",
+        "entry_bg": "#FFFFFF", "entry_border": "#8E8E93", "entry_text": "#1D1D1F", "placeholder": "#6B6B70",
+        "switch_off": "#8A8A8F", "slider": "#FFFFFF", "sep": "rgba(0,0,0,0.08)",
+        "btn_bg": "#FFFFFF", "btn_text": "#1D1D1F", "btn_border": "#8E8E93", "btn_hover": "#F0EFEE",
+        "disabled": "#6B6B70", "dot": "#C9C7C5", "log_bg": "#1D1D1F", "log_text": "#EDEDED",
+        "trough": "#D6D4D2", "badge_rec_bg": "rgba(224,82,45,0.12)", "badge_rec_text": "#B33A1E",
+    },
+    "dark": {
+        "bg": "#1C1C1E", "text": "#F2F2F7", "sidebar": "#232326", "sidebar_border": "rgba(255,255,255,0.08)",
+        "card": "#2C2C2E", "card_border": "rgba(255,255,255,0.07)", "card_shadow": "rgba(0,0,0,0.35)",
+        "muted": "#AEAEB2", "card_title": "#A6A6AB", "nav_label": "#E5E5EA", "hover": "rgba(255,255,255,0.07)",
+        "sel_bg": "#C4401F", "on_accent": "#FFFFFF", "accent_ui": "#FF7A5C", "accent_text": "#FF9076",
+        "accent_soft": "rgba(255,122,92,0.16)", "ok": "#4CC36A", "bad": "#FF7066",
+        "seg_bg": "#3A3A3C", "seg_text": "#E5E5EA", "seg_hover": "#454548",
+        "entry_bg": "#1F1F21", "entry_border": "#7C7C82", "entry_text": "#F2F2F7", "placeholder": "#9A9AA0",
+        "switch_off": "#7C7C82", "slider": "#F2F2F7", "sep": "rgba(255,255,255,0.08)",
+        "btn_bg": "#3A3A3C", "btn_text": "#F2F2F7", "btn_border": "#7C7C82", "btn_hover": "#454548",
+        "disabled": "#8E8E93", "dot": "#55555A", "log_bg": "#111113", "log_text": "#E5E5EA",
+        "trough": "#48484A", "badge_rec_bg": "rgba(255,122,92,0.18)", "badge_rec_text": "#FF9A82",
+    },
+}
+
+# (foreground token, background token, minimum ratio, what)
+CONTRAST_PAIRS = [
+    ("text", "bg", 4.5, "page title / body on window"), ("text", "card", 4.5, "row titles on cards"),
+    ("muted", "bg", 4.5, "subtitles, footer"), ("muted", "card", 4.5, "row descriptions"),
+    ("muted", "sidebar", 4.5, "sidebar footer / version"), ("card_title", "bg", 4.5, "card section titles"),
+    ("nav_label", "sidebar", 4.5, "sidebar items"), ("on_accent", "sel_bg", 4.5, "selected sidebar item / seg / primary"),
+    ("accent_text", "bg", 4.5, "onboarding step label"), ("accent_text", "card", 4.5, "accent text on cards"),
+    ("ok", "card", 4.5, "ok badge"), ("bad", "card", 4.5, "error badge"),
+    ("seg_text", "seg_bg", 4.5, "segmented control"), ("entry_text", "entry_bg", 4.5, "entry text"),
+    ("placeholder", "entry_bg", 4.5, "placeholder"), ("entry_border", "card", 3.0, "entry boundary"),
+    ("btn_text", "btn_bg", 4.5, "secondary button"), ("btn_border", "card", 3.0, "secondary button boundary"),
+    ("switch_off", "card", 3.0, "switch track (off)"), ("accent_ui", "card", 3.0, "switch on / focus ring / icons"),
+    ("disabled", "card", 3.0, "disabled text (exempt, kept readable)"), ("log_text", "log_bg", 4.5, "doctor log"),
+    ("badge_rec_text", "card", 4.5, "Recommended badge"),
+]
+
+CSS_TEMPLATE = """
 * { font-family: "Inter", "Cantarell", sans-serif; }
-window.od { background-color: #F6F5F4; color: #1D1D1F; }
-.od-sidebar { background-color: rgba(236, 234, 232, 0.92); border-right: 1px solid rgba(0,0,0,0.07); }
-.od-brand { font-size: 15px; font-weight: 700; color: #1D1D1F; }
-.od-brand-sub { font-size: 11px; color: #8A8A90; }
-.od-nav, .od-nav list, list.od-nav { background-color: transparent; background-image: none; }
-.od-nav row { border-radius: 8px; padding: 0; margin: 1px 10px; background: transparent; }
-.od-nav row:hover { background-color: rgba(0,0,0,0.045); }
-.od-nav row:selected { background-color: #FF6B4A; }
-.od-nav row:selected label { color: white; }
-.od-nav-icon { font-family: "DejaVu Sans", sans-serif; font-size: 14px; color: #FF6B4A; min-width: 22px; }
-.od-nav row:selected .od-nav-icon { color: white; }
-.od-nav-label { font-size: 13px; font-weight: 500; color: #2A2A2E; }
-.od-title { font-size: 24px; font-weight: 700; color: #1D1D1F; }
-.od-subtitle { font-size: 13px; color: #6E6E73; }
-.od-card { background-color: #FFFFFF; border-radius: 12px; border: 1px solid rgba(0,0,0,0.06);
-           box-shadow: 0 1px 2px rgba(0,0,0,0.04), 0 4px 14px rgba(0,0,0,0.035); }
-.od-card-title { font-size: 11px; font-weight: 600; color: #8A8A90; letter-spacing: 0.6px; }
-.od-row-title { font-size: 13px; font-weight: 600; color: #1D1D1F; }
-.od-row-desc { font-size: 11.5px; color: #7A7A80; }
-.od-sep { background-color: rgba(0,0,0,0.06); min-height: 1px; }
-.od-badge-ok { color: #1E8E3E; font-weight: 600; font-size: 12px; }
-.od-badge-bad { color: #D93025; font-weight: 600; font-size: 12px; }
-.od-badge-info { color: #8A8A90; font-size: 12px; }
-button.od-primary { background-image: linear-gradient(#FF7A5C, #FF6B4A); color: white; border: none;
-                    border-radius: 8px; padding: 6px 16px; font-weight: 600; box-shadow: 0 1px 2px rgba(255,107,74,0.35); }
-button.od-primary:hover { background-image: linear-gradient(#FF8669, #FF5F3C); }
-button.od-primary label { color: white; }
-button.od-secondary { background-image: none; background-color: #FFFFFF; color: #1D1D1F; border-radius: 8px;
-                      border: 1px solid rgba(0,0,0,0.12); padding: 5px 14px; font-weight: 500; }
-button.od-secondary:hover { background-color: #F2F1F0; }
-.od-seg button { background-image: none; background-color: #EDECEB; border: none; border-radius: 0; padding: 5px 14px;
-                 color: #3A3A3E; font-weight: 500; }
-.od-seg button:first-child { border-radius: 8px 0 0 8px; }
-.od-seg button:last-child { border-radius: 0 8px 8px 0; }
-.od-seg button:checked { background-color: #FF6B4A; color: white; }
-.od-seg button:checked label { color: white; }
-switch { background-image: none; background-color: #DAD9D8; border: none; border-radius: 14px; }
-switch:checked { background-color: #FF6B4A; }
-switch slider { background-color: white; border: none; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.25); }
-entry { border-radius: 8px; border: 1px solid rgba(0,0,0,0.14); background-color: #FFFFFF; padding: 4px 8px; min-height: 26px; }
-entry:focus { border-color: #FF6B4A; box-shadow: 0 0 0 3px rgba(255,107,74,0.18); }
-combobox button { border-radius: 8px; background-image: none; background-color: #FFFFFF; border: 1px solid rgba(0,0,0,0.14); }
-scale highlight { background-color: #FF6B4A; }
-levelbar block.filled { background-color: #FF6B4A; }
-.od-step { font-size: 11px; font-weight: 600; color: #FF6B4A; letter-spacing: 0.8px; }
-.od-hero { font-size: 28px; font-weight: 700; }
-.od-dot { color: #D5D3D1; font-size: 10px; }
-.od-dot-on { color: #FF6B4A; font-size: 10px; }
-textview.od-log text { background-color: #1D1D1F; color: #EDEDED; font-family: monospace; font-size: 11px; }
+window.od { background-color: @bg; color: @text; }
+window.od label { color: @text; }
+window.od .od-sidebar { background-color: @sidebar; border-right: 1px solid @sidebar_border; }
+window.od .od-brand { font-size: 15px; font-weight: 700; color: @text; }
+window.od .od-brand-sub { font-size: 11px; color: @muted; }
+window.od .od-nav, window.od .od-nav list, window.od list.od-nav { background-color: transparent; background-image: none; }
+window.od .od-nav row { border-radius: 8px; padding: 0; margin: 1px 10px; background: transparent; }
+window.od .od-nav row:hover { background-color: @hover; }
+window.od .od-nav row:selected, .od-nav row:selected:hover { background-color: @sel_bg; }
+window.od .od-nav row:selected label { color: @on_accent; }
+window.od .od-nav-icon { font-family: "DejaVu Sans", sans-serif; font-size: 14px; color: @accent_ui; min-width: 22px; }
+window.od .od-nav row:selected .od-nav-icon { color: @on_accent; }
+window.od .od-nav-label { font-size: 13px; font-weight: 500; color: @nav_label; }
+window.od .od-title { font-size: 24px; font-weight: 700; color: @text; }
+window.od .od-subtitle { font-size: 13px; color: @muted; }
+window.od .od-card { background-color: @card; border-radius: 12px; border: 1px solid @card_border;
+           box-shadow: 0 1px 2px @card_shadow, 0 4px 14px @card_shadow; }
+window.od .od-card-title { font-size: 11px; font-weight: 600; color: @card_title; letter-spacing: 0.6px; }
+window.od .od-row-title { font-size: 13px; font-weight: 600; color: @text; }
+window.od .od-row-desc { font-size: 12px; color: @muted; }
+window.od .od-sep { background-color: @sep; min-height: 1px; }
+window.od .od-badge-ok { color: @ok; font-weight: 600; font-size: 12px; }
+window.od .od-badge-bad { color: @bad; font-weight: 600; font-size: 12px; }
+window.od .od-badge-info { color: @muted; font-size: 12px; }
+window.od .od-badge-rec { color: @badge_rec_text; background-color: @badge_rec_bg; border-radius: 9px; padding: 1px 8px;
+                font-size: 10.5px; font-weight: 700; letter-spacing: 0.3px; }
+button.od-primary { background-image: none; background-color: @sel_bg; color: @on_accent; border: none;
+                    border-radius: 8px; padding: 6px 16px; font-weight: 600; box-shadow: 0 1px 2px rgba(196,64,31,0.35); }
+button.od-primary:hover { background-color: #B23A1C; }
+button.od-primary label { color: @on_accent; }
+button.od-primary:disabled { background-color: @seg_bg; }
+button.od-primary:disabled label { color: @disabled; }
+button.od-secondary, togglebutton.od-secondary, button.od-secondary:checked { background-image: none; background-color: @btn_bg;
+                      color: @btn_text; border-radius: 8px; border: 1px solid @btn_border; padding: 5px 14px;
+                      font-weight: 500; box-shadow: none; text-shadow: none; }
+button.od-secondary label { color: @btn_text; }
+button.od-secondary:hover { background-color: @btn_hover; }
+button.od-secondary:disabled label { color: @disabled; }
+window.od .od-seg button { background-image: none; background-color: @seg_bg; border: none; border-radius: 0; padding: 5px 14px;
+                 color: @seg_text; font-weight: 500; box-shadow: none; text-shadow: none; min-height: 20px; }
+window.od .od-seg button label { color: @seg_text; }
+window.od .od-seg button:hover { background-color: @seg_hover; }
+window.od .od-seg button:first-child { border-radius: 8px 0 0 8px; }
+window.od .od-seg button:last-child { border-radius: 0 8px 8px 0; }
+window.od .od-seg button:checked, .od-seg button:checked:hover { background-color: @sel_bg; color: @on_accent; }
+window.od .od-seg button:checked label { color: @on_accent; }
+switch { background-image: none; background-color: @switch_off; border: none; border-radius: 14px; color: transparent; }
+switch:checked { background-color: @accent_ui; }
+switch slider { background-image: none; background-color: @slider; border: none; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.3); }
+switch:disabled { opacity: 0.5; }
+entry, spinbutton { border-radius: 8px; border: 1px solid @entry_border; background-image: none; background-color: @entry_bg;
+        color: @entry_text; min-height: 26px; box-shadow: none; }
+entry { padding: 4px 8px; }
+spinbutton entry { border: none; background-color: transparent; }
+spinbutton button { background-image: none; background-color: transparent; color: @entry_text; border: none; box-shadow: none; }
+entry:focus, spinbutton:focus { border-color: @accent_ui; box-shadow: 0 0 0 2px @accent_soft; }
+entry placeholder, entry .placeholder { color: @placeholder; }
+entry:disabled { color: @disabled; }
+combobox button, combobox button.combo { border-radius: 8px; background-image: none; background-color: @entry_bg;
+        border: 1px solid @entry_border; color: @entry_text; box-shadow: none; text-shadow: none; }
+combobox button label, combobox arrow { color: @entry_text; }
+menu, .menu, .context-menu { background-color: @card; color: @text; }
+menu menuitem { color: @text; }
+menu menuitem:hover { background-color: @sel_bg; color: @on_accent; }
+scale trough { background-color: @trough; border: none; min-height: 4px; border-radius: 2px; }
+scale highlight { background-color: @accent_ui; border: none; }
+scale slider { background-color: @slider; border: 1px solid @entry_border; border-radius: 50%; min-width: 16px; min-height: 16px; }
+scale value { color: @muted; }
+levelbar trough { background-color: @trough; background-image: none; border: none; border-radius: 4px; min-height: 8px; padding: 0; box-shadow: none; }
+levelbar block.filled { background-color: @accent_ui; border-radius: 4px; }
+levelbar block.empty { background-color: transparent; }
+progressbar trough { background-color: @trough; border: none; border-radius: 5px; min-height: 8px; }
+progressbar progress { background-color: @accent_ui; border: none; border-radius: 5px; min-height: 8px; }
+progressbar.od-warn progress { background-color: #E8A300; }
+progressbar.od-over progress { background-color: @bad; }
+scrollbar { background-color: transparent; }
+scrollbar slider { background-color: @dot; border-radius: 6px; min-width: 6px; }
+window.od .od-step { font-size: 11px; font-weight: 600; color: @accent_text; letter-spacing: 0.8px; }
+window.od .od-hero { font-size: 28px; font-weight: 700; color: @text; }
+window.od .od-dot { color: @dot; font-size: 10px; }
+window.od .od-dot-on { color: @accent_ui; font-size: 10px; }
+textview.od-log text { background-color: @log_bg; color: @log_text; font-family: monospace; font-size: 11px; }
 """
+
+
+def css_for(theme: str) -> str:
+    """CSS with the palette substituted (longest token names first so @bg never eats @bg_x)."""
+    pal = PALETTES["dark" if theme == "dark" else "light"]
+    out = CSS_TEMPLATE
+    for k in sorted(pal, key=len, reverse=True):
+        out = out.replace("@" + k, pal[k])
+    return out
+
+
+CSS = css_for("light")      # v0.3 name kept for anything importing it
+
+
+def _rgb(c: str) -> tuple[float, float, float]:
+    c = c.lstrip("#")
+    return tuple(int(c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))  # type: ignore[return-value]
+
+
+def contrast(fg: str, bg: str) -> float:
+    """WCAG 2.x contrast ratio of two #RRGGBB colours."""
+    def lum(c):
+        def ch(v):
+            return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+        r, g, b = (ch(v) for v in _rgb(c))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    a, b = lum(fg), lum(bg)
+    return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+
+
+def blend(fg_rgba: str, bg: str) -> str:
+    """'rgba(r,g,b,a)' over an opaque #RRGGBB -> #RRGGBB (for badge backgrounds)."""
+    import re as _re
+
+    m = _re.match(r"rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)", fg_rgba)
+    if not m:
+        return fg_rgba
+    r, g, b, a = int(m.group(1)), int(m.group(2)), int(m.group(3)), float(m.group(4))
+    br, bgc, bb = (int(v * 255) for v in _rgb(bg))
+    mix = lambda x, y: round(x * a + y * (1 - a))  # noqa: E731
+    return "#%02X%02X%02X" % (mix(r, br), mix(g, bgc), mix(b, bb))
+
+
+def resolve_theme(choice: str, prefer_dark: bool = False, theme_name: str = "", color_scheme: str = "") -> str:
+    """'light' | 'dark' for a settings_theme value. System follows GTK's prefer-dark flag, a "*dark*" GTK theme
+    name (XFCE sets it through xsettings, e.g. Greybird-dark / Adwaita-dark) or GNOME's color-scheme."""
+    if choice in ("light", "dark"):
+        return choice
+    if prefer_dark or "dark" in (theme_name or "").lower() or (color_scheme or "").strip("'\" ") == "prefer-dark":
+        return "dark"
+    return "light"
+
+
+def system_theme_inputs() -> tuple[bool, str, str]:
+    prefer, name, scheme = False, "", ""
+    try:
+        from gi.repository import Gtk
+
+        st = Gtk.Settings.get_default()
+        if st is not None:
+            prefer = bool(st.props.gtk_application_prefer_dark_theme)
+            name = st.props.gtk_theme_name or ""
+    except Exception:
+        pass
+    if not prefer and "dark" not in name.lower() and shutil.which("gsettings"):
+        try:
+            scheme = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+                                    capture_output=True, text=True, timeout=1.5).stdout.strip()
+        except Exception:
+            scheme = ""
+    return prefer, name, scheme
 
 
 def register_fonts() -> None:
@@ -176,9 +328,15 @@ class SettingsWindow:
         self.Gtk, self.Gdk, self.GLib = Gtk, Gdk, GLib
         register_fonts()
         self.store = store or Store()
-        prov = Gtk.CssProvider()
-        prov.load_from_data(CSS.encode())
-        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self._sys_inputs = system_theme_inputs()          # read before we touch prefer-dark ourselves
+        self._css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self._css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.apply_theme()
+        try:
+            gs = Gtk.Settings.get_default()
+            gs.connect("notify::gtk-theme-name", lambda *_: self._system_changed())
+        except Exception:
+            pass
         self.win = Gtk.OffscreenWindow() if offscreen else Gtk.Window(title="OpenDive Settings")
         self.win.get_style_context().add_class("od")
         if not offscreen:
@@ -202,6 +360,29 @@ class SettingsWindow:
                 st.set_transition_type(Gtk.StackTransitionType.NONE)
         self.win.show_all()
         self.root.set_visible_child_name("onboarding" if onboarding else "main")
+
+    # ---------------------------------------------------------------- theme (v0.4)
+    def theme(self) -> str:
+        return resolve_theme(self.store.get("settings_theme", "system") or "system", *self._sys_inputs)
+
+    def apply_theme(self, choice: str | None = None) -> str:
+        if choice is not None:
+            self.store.cfg.settings_theme = choice
+        t = self.theme()
+        self._css.load_from_data(css_for(t).encode())
+        try:   # stock widgets we don't style (menus, tooltips, file dialogs) follow along where the theme can
+            self.Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", t == "dark")
+        except Exception:
+            pass
+        self.current_theme = t
+        return t
+
+    def _system_changed(self) -> None:
+        if (self.store.get("settings_theme") or "system") == "system":
+            st = self.Gtk.Settings.get_default()
+            name = st.props.gtk_theme_name or ""
+            self._sys_inputs = (self._sys_inputs[0], name, self._sys_inputs[2])
+            self.apply_theme()
 
     # ---------------------------------------------------------------- helpers
     def _label(self, text, cls=None, xalign=0.0, wrap=False, markup=False):
@@ -236,15 +417,27 @@ class SettingsWindow:
         outer.pack_start(card, False, False, 0)
         return outer
 
-    def _row(self, title: str, desc: str | None, control=None):
+    def _badge(self, text: str = "Recommended"):
+        b = self._label(text, "od-badge-rec", xalign=0.5)
+        b.set_valign(self.Gtk.Align.CENTER)
+        return b
+
+    def _row(self, title: str, desc: str | None, control=None, badge: str | None = None):
         Gtk = self.Gtk
         row = Gtk.Box(spacing=16)
         row.set_margin_start(16)
         row.set_margin_end(16)
         row.set_margin_top(11)
         row.set_margin_bottom(11)
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        text.pack_start(self._label(title, "od-row-title"), False, False, 0)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        text.set_valign(Gtk.Align.CENTER)            # v0.4: title-only rows line up with their control
+        if badge:
+            tb = Gtk.Box(spacing=8)
+            tb.pack_start(self._label(title, "od-row-title"), False, False, 0)
+            tb.pack_start(self._badge(badge), False, False, 0)
+            text.pack_start(tb, False, False, 0)
+        else:
+            text.pack_start(self._label(title, "od-row-title"), False, False, 0)
         if desc:
             text.pack_start(self._label(desc, "od-row-desc", wrap=True), False, False, 0)
         row.pack_start(text, True, True, 0)
@@ -370,7 +563,7 @@ class SettingsWindow:
         self.pages = Gtk.Stack()
         self.pages.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.pages.set_transition_duration(120)
-        builders = {"general": self._p_general, "provider": self._p_provider, "keys": self._p_keys,
+        builders = {"general": self._p_general, "skills": self._p_skills, "provider": self._p_provider, "keys": self._p_keys,
                     "voice": self._p_voice, "speed": self._p_speed, "overlay": self._p_overlay,
                     "calibration": self._p_calibration, "shortcuts": self._p_shortcuts, "about": self._p_about}
         self._rows = {}
@@ -410,7 +603,13 @@ class SettingsWindow:
         sw.set_active(autostart.exists())
         sw.connect("notify::active", lambda w, _p: self._set_autostart(w.get_active()))
         setup = self._button("Run setup again", lambda: self.root.set_visible_child_name("onboarding"))
-        return self._page("General", "How OpenDive starts and talks back to you.", [
+        return self._page("General", "How OpenDive looks, starts, spends and talks back to you.", [
+            self._card("Appearance", [
+                self._row("Theme", "System follows your desktop theme (dark GTK / XFCE themes switch it to Dark).",
+                          self._segmented("settings_theme", [("system", "System"), ("light", "Light"), ("dark", "Dark")],
+                                          lambda v: self.apply_theme(v))),
+            ]),
+            self._spend_card(),
             self._card("Startup", [
                 self._row("Start OpenDive at login", "Adds OpenDive to your session's autostart.", sw),
                 self._row("First-run setup", "Key, microphone, compositor and calibration, step by step.", setup),
@@ -423,10 +622,89 @@ class SettingsWindow:
             ]),
         ])
 
+    def _spend_card(self):
+        """v0.4 daily spend cap: today's spend (from usage.json) with a progress bar, and the cap itself."""
+        Gtk = self.Gtk
+        from .spend import read_usage, status_for
+
+        bar = Gtk.ProgressBar()
+        bar.set_size_request(220, -1)
+        bar.set_valign(Gtk.Align.CENTER)
+        lab = self._label("", "od-row-desc")
+        gem = self.store.get("provider") == "gemini" and not (self.store.get("price_gemini_in_per_m") or
+                                                              self.store.get("price_gemini_out_per_m"))
+
+        def refresh():
+            st = status_for(read_usage(), self.store.get("daily_spend_cap_usd"), self.store.get("daily_token_cap"), gem)
+            bar.set_fraction(min(1.0, st.fraction))
+            for c in ("od-warn", "od-over"):
+                bar.get_style_context().remove_class(c)
+            if st.state in ("warn", "over"):
+                bar.get_style_context().add_class("od-" + st.state)
+            lab.set_text(("Cap off · " + st.used_label + " today") if st.state == "off" else
+                         st.text + (" · paused until midnight" if st.state == "over" else ""))
+            return True
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        col.pack_start(bar, False, False, 0)
+        col.pack_start(lab, False, False, 0)
+        refresh()
+        self._spend_refresh = refresh
+        if not isinstance(self.win, Gtk.OffscreenWindow):
+            self.GLib.timeout_add_seconds(5, refresh)
+        cap = self._spin("daily_spend_cap_usd", 0, 100, 0.5, digits=2)
+        cap.connect("value-changed", lambda *_: refresh())
+        rows = [self._row("Today", "Resets at midnight. At 80% you get a quiet heads-up; at 100% OpenDive pauses.", col),
+                self._row("Daily spend cap (USD)", "0 turns the cap off. Raise it any time to keep going today.", cap)]
+        if gem:
+            tok = self._spin("daily_token_cap", 0, 50_000_000, 100_000)
+            tok.connect("value-changed", lambda *_: refresh())
+            rows.append(self._row("Daily token cap (Gemini)", "Gemini has no prices configured, so the cap counts tokens.", tok))
+        return self._card("Daily spend", rows)
+
+    def _p_skills(self):
+        """v0.4 teach mode: saved skills with delete buttons."""
+        Gtk = self.Gtk
+        from .teach import SkillStore
+
+        store = SkillStore()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._skills_box = box
+
+        def fill():
+            for ch in box.get_children():
+                box.remove(ch)
+            items = store.list()
+            if not items:
+                box.pack_start(self._wrap_row(self._label("No skills yet. Say or type “watch me”, do the task once, then "
+                                                          "say “done, call it morning routine”.", "od-row-desc", wrap=True)),
+                               False, False, 0)
+            for i, it in enumerate(items):
+                if i:
+                    sep = Gtk.Box()
+                    sep.get_style_context().add_class("od-sep")
+                    sep.set_margin_start(16)
+                    box.pack_start(sep, False, False, 0)
+                import time as _t
+
+                when = _t.strftime("%b %d", _t.localtime(it["created"])) if it["created"] else ""
+                box.pack_start(self._row(it["name"], f"{it['steps']} steps · recorded {when} · say “do {it['name']}”",
+                                         self._button("Delete", lambda n=it["name"]: (store.delete(n), fill()))),
+                               False, False, 0)
+            box.show_all()
+        fill()
+        card = self._card("Saved skills", [box])
+        how = self._card("How it works", [self._wrap_row(self._label(
+            "Teach: say “watch me” (or “teach: name”), do the task, then “done, call it …”. The pill shows Recording… "
+            "in Ember. Replay: “do <name>”, or pick it in the command palette. Every click is found again on the "
+            "current screen by its name, text or look; if it can't be found, the action model does that step from its "
+            "description. Recorded coordinates are never clicked blind. Recording needs X11.", "od-row-desc", wrap=True))])
+        return self._page("Skills", "Things you taught OpenDive by showing it once.", [card, how])
+
     def _p_provider(self):
         Gtk = self.Gtk
         self._prov_note = self._label("", "od-row-desc", wrap=True)
-        openai_models = [(m, f"{model_label(m)}  ·  {m}") for m in self.store.get("models")]
+        openai_models = [(m, f"{model_label(m)}  ·  {m}" + ("  ·  Recommended" if is_recommended(m) else ""))
+                         for m in self.store.get("models")]
         gem_models = [(m, m) for m in self.store.get("gemini_models")]
 
         def prov_changed(v):
@@ -440,8 +718,8 @@ class SettingsWindow:
                 self._wrap_row(self._prov_note),
             ]),
             self._card("OpenAI", [
-                self._row("Action model", "Terra is the precise default; Luna is 10x cheaper with set-of-marks grounding.",
-                          self._combo("action_model", openai_models)),
+                self._row("Action model", "GPT-6.1 Terra is recommended: the most precise clicks. Luna is 10x cheaper "
+                          "with set-of-marks grounding.", self._combo("action_model", openai_models), badge="Terra recommended"),
                 self._row("Voice model", "Live voice + screen video over WebRTC.", self._entry("live_model", 16)),
                 self._row("Zoom-refine model", "Empty = same as the action model.", self._entry("refine_model", 16, placeholder="same as action")),
             ]),
@@ -518,6 +796,7 @@ class SettingsWindow:
         voices = [(v, v.capitalize()) for v in ("marin", "cedar", "alloy", "ash", "coral", "sage", "verse")]
         lvl = Gtk.LevelBar()
         lvl.set_size_request(160, 8)
+        lvl.set_valign(Gtk.Align.CENTER)
         lvl.set_min_value(0)
         lvl.set_max_value(1)
         self._mic_level = lvl
@@ -623,12 +902,14 @@ class SettingsWindow:
                 self._row("Breathing orb while idle", "Off = the overlay draws nothing until something changes.",
                           self._switch("overlay_idle_animation")),
                 self._row("Guide annotations fade after", "Seconds (pinned ones stay).", self._spin("guide_timeout_s", 2, 60, 1)),
+                self._row("Live plan under the pill", "Multi-step tasks show a tiny checklist that ticks off as it goes.",
+                          self._switch("live_plan")),
             ]),
             self._card("Cursor", [
-                self._row("OpenDive's cursor", "Own cursor: a second Ember pointer, yours never moves. "
-                          "Snap-back: borrows your pointer and returns it instantly.",
-                          self._combo("cursor_mode", [("auto", "Own cursor (auto)"), ("mpx", "Own cursor only"),
-                                                      ("snapback", "Snap-back"), ("shared", "Shared (v0.2)")])),
+                self._row("OpenDive's cursor", "Snap-back (default): borrows your pointer for a click and returns it "
+                          "instantly. Own cursor (experimental): a second Ember pointer; can block typing in some apps.",
+                          self._combo("cursor_mode", [("snapback", "Snap-back"), ("auto", "Own cursor (experimental)"),
+                                                      ("mpx", "Own cursor only"), ("shared", "Shared (v0.2)")])),
             ]),
         ])
 
@@ -654,10 +935,13 @@ class SettingsWindow:
             log.warning("could not start calibration: %s", e)
 
     def _p_shortcuts(self):
-        return self._page("Shortcuts", "Global keys (GTK accelerator syntax, e.g. <Super><Shift>space).", [
+        return self._page("Shortcuts", "Global keys (GTK accelerator syntax, e.g. <Super><Shift>space). "
+                          "Changes apply the next time OpenDive starts.", [
             self._card("Keys", [
                 self._row("Start / stop listening", None, self._entry("hotkey", 20)),
                 self._row("Type a request", None, self._entry("text_hotkey", 20)),
+                self._row("Command palette", "Spotlight-style box with recent commands and skills.",
+                          self._entry("palette_hotkey", 20)),
                 self._row("Stop the running task", "Press Esc twice quickly, say \"stop\", or click the pill's stop button.",
                           None),
             ]),
@@ -669,6 +953,9 @@ class SettingsWindow:
         tv.set_editable(False)
         tv.get_style_context().add_class("od-log")
         tv.set_size_request(-1, 180)
+        tv.set_left_margin(10)
+        tv.set_top_margin(8)
+        tv.get_buffer().set_text("Press Run to check microphone, compositor, keys, Wayland pieces and more.")
         sw = Gtk.ScrolledWindow()
         sw.set_size_request(-1, 180)
         sw.add(tv)
@@ -685,11 +972,12 @@ class SettingsWindow:
                     out = str(e)
                 self.GLib.idle_add(buf.set_text, out)
             threading.Thread(target=work, daemon=True).start()
-        return self._page("About", f"OpenDive {__version__} · open-source voice computer use for Ubuntu X11 · MIT", [
+        return self._page("About", f"OpenDive {__version__} · open-source voice computer use for Ubuntu (X11 and Wayland) · GPL-3.0", [
             self._card("Check", [self._row("System check", "Runs `opendive doctor`.", self._button("Run", run_doctor)),
                                  self._wrap_row(sw)]),
-            self._card("Files", [self._row("Config", str(config_path()), None),
-                                 self._row("Calibrations", str(config_dir()), None)]),
+            self._card("Files", [self._row("Config", str(config_path()).replace(str(Path.home()), "~", 1), None),
+                                 self._row("Calibrations, skills, usage", str(config_dir()).replace(str(Path.home()), "~", 1),
+                                           None)]),
         ])
 
     def _set_autostart(self, on: bool) -> None:
@@ -890,8 +1178,8 @@ def run_settings(onboarding: bool = False) -> int:
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gtk
 
-    if not os.environ.get("DISPLAY"):
-        print("opendive settings needs an X11 desktop session", file=sys.stderr)
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        print("opendive settings needs a desktop session", file=sys.stderr)
         return 2
     from gi.repository import GLib
 
@@ -903,8 +1191,10 @@ def run_settings(onboarding: bool = False) -> int:
     return 0
 
 
-def render_settings_previews(out_dir: str | Path, tmp_config: Path | None = None) -> list[Path]:
-    """Render the settings window offscreen to PNGs (needs an X display, e.g. xvfb-run)."""
+def render_settings_previews(out_dir: str | Path, tmp_config: Path | None = None, themes=("light", "dark"),
+                             sections: list[str] | None = None) -> list[Path]:
+    """Render every settings page (and the setup screen) offscreen in each theme to PNGs (needs a display,
+    e.g. xvfb-run): settings-<theme>-<page>.png."""
     import gi
 
     gi.require_version("Gtk", "3.0")
@@ -915,8 +1205,6 @@ def render_settings_previews(out_dir: str | Path, tmp_config: Path | None = None
     cfgp = tmp_config or (out / ".preview-config.toml")
     if not cfgp.exists():
         cfgp.write_text('[openai]\napi_key = "sk-preview"\n[opendive]\n')
-    store = Store(cfgp)
-    store.display_path = "~/.config/opendive/config.toml"
     shots = []
 
     import time as _t
@@ -929,7 +1217,7 @@ def render_settings_previews(out_dir: str | Path, tmp_config: Path | None = None
                 Gtk.main_iteration_do(False)
             _t.sleep(0.01)
 
-    def snap(path: Path):
+    def snap(sw, path: Path):
         pump()
         a = sw.win.get_allocation()
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, max(1, a.width), max(1, a.height))
@@ -938,15 +1226,19 @@ def render_settings_previews(out_dir: str | Path, tmp_config: Path | None = None
         surf.write_to_png(str(path))
         shots.append(path)
 
-    sw = SettingsWindow(store, offscreen=True)
-    pump()
-    for sid, name in (("general", "settings-general"), ("provider", "settings-provider"), ("speed", "settings-speed"),
-                      ("keys", "settings-keys")):
-        sw.show_section(sid)
-        snap(out / f"{name}.png")
-    sw.show_onboarding_step("key")
-    snap(out / "settings-onboarding.png")
-    sw.win.destroy()
+    for theme in themes:
+        store = Store(cfgp)
+        store.display_path = "~/.config/opendive/config.toml"
+        store.cfg.settings_theme = theme
+        sw = SettingsWindow(store, offscreen=True)
+        pump()
+        for sid in sections or [x[0] for x in SECTIONS]:
+            sw.show_section(sid)
+            snap(sw, out / f"settings-{theme}-{sid}.png")
+        sw.show_onboarding_step("key")
+        snap(sw, out / f"settings-{theme}-onboarding.png")
+        sw.win.destroy()
+        pump(5)
     try:
         cfgp.unlink()
     except OSError:

@@ -40,7 +40,7 @@ def test_computer_loop_executes_streamed_actions(cfg, capture, dry_input):
     assert ("Opening the menu.", False) in said
     first, second = client.responses.calls
     assert first["model"] == "gpt-6.1-terra" and first["tools"][0] == {"type": "computer"}
-    assert first["instructions"] == BACKEND_PROMPT
+    assert first["instructions"].startswith(BACKEND_PROMPT)
     assert first["reasoning"] == {"effort": "none"}
     img = first["input"][0]["content"][1]
     assert img["type"] == "input_image" and img["detail"] == "original"
