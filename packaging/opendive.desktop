@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Name=OpenDive
+GenericName=Voice computer use
+Comment=Talk to your computer and let it click, type and draw for you
+Exec=opendive
+Icon=opendive
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=assistant;voice;computer use;skydive;ai;gemini;
+StartupNotify=false
+StartupWMClass=opendive
+Actions=Settings;Doctor;
+
+[Desktop Action Settings]
+Name=OpenDive Settings
+Exec=opendive settings
+Icon=opendive
+
+[Desktop Action Doctor]
+Name=Check system (doctor)
+Exec=sh -c "opendive doctor; echo; read -p 'Press Enter to close' x"
+Terminal=true
