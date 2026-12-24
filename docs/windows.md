@@ -35,5 +35,9 @@ repeat it. "Remind me in 20 minutes to ..." works too. *Privacy* lists
 the apps OpenDive must never see. OpenDive also reads documents and web pages, looks things up, writes files and, after you
 click Yes, runs a PowerShell command.
 
+**Instant.** Your PC does everyday things by itself, without the AI model: "set a timer for 10 minutes", "remind me to call mom at 5",
+"put Chrome on the left and Spotify on the right", "close Spotify", "turn on dark mode", "brightness 40%", "take a screenshot",
+"open Bluetooth settings". *What to say* in the window has more. A timer rings while OpenDive is running.
+
 **Cheaper.** *Cost* in the window has three modes. "Balanced" is the default. "Lowest cost" listens to one request per press
 instead of holding a conversation. You can set a daily limit there. More: [`opendive/platforms/windows/README.md`](../opendive/platforms/windows/README.md).

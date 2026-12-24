@@ -312,6 +312,41 @@ class WatchMe(QWidget):
             self.skills.addWidget(card(*rows))
 
 
+IDEAS = [
+    ("Instant", "Your PC does these by itself. Typed, they cost nothing.", [
+        "Set a timer for 10 minutes", "Remind me to call mom at 5", "Put Chrome on the left and Spotify on the right", "Close Spotify",
+        "Take a screenshot", "Turn on dark mode", "Set the brightness to 40%", "Volume 30%", "Pause the music", "Open my downloads",
+        "Open Bluetooth settings", "What time is it?"]),
+    ("Let OpenDive do it", "It looks at the screen and uses the mouse and keyboard, or does it behind the scenes.", [
+        "Play something relaxing on Spotify", "Reply to this email and say Thursday works", "What does this error mean?",
+        "Find my resume and open it", "Summarize the page I have open", "What will the weather be tomorrow?"]),
+    ("Teach it once", "It keeps these for later.", [
+        "When I say start work, open Outlook and Slack", "Remember that my sister is called Ana"]),
+]
+
+
+class Ideas(QWidget):
+    """What can be said. A click puts the words into the box on the Home page, where they can still be changed."""
+
+    def __init__(self, use):
+        super().__init__()
+        from .settings_ui import button, card, label, row
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(14)
+        v.addWidget(label("Say these in your own words, or press Try and send them from the Home page.", "text"))
+        self.buttons: dict[str, QWidget] = {}
+        for title, about, examples in IDEAS:
+            rows = []
+            for text in examples:
+                b = self.buttons[text] = button("Try", lambda t=text: use(t))
+                rows.append(row(text, "", b))
+            v.addWidget(label(title, "title"))
+            v.addWidget(label(about, "desc"))
+            v.addWidget(card(*rows))
+
+
 MODES = [("saver", "Lowest cost", "Press, say one request, done. About half a cent per minute of speech. The cheap model tries "
           "first and hands over when it gets stuck."),
          ("balanced", "Balanced", "Live conversation, $0.05 per minute while you talk, and it stops by itself after two quiet "

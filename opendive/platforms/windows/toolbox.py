@@ -36,7 +36,8 @@ APP_HELP = _fn("connected_app_help", "What tools of a connected app do and which
 
 REMEMBER = _fn("remember", "Keep a fact or preference about the user for later. Only when the user asks for it.", {"text": S}, ["text"])
 QUICK = _fn("quick_command", "Do one of these at once: open <app or website>, volume 40%, mute, pause the music, next song, "
-            "minimize window, lock my pc.", {"command": S}, ["command"])
+            "minimize window, close spotify, put chrome on the left, turn on dark mode, brightness 40%, set a timer for 10 minutes, "
+            "lock my pc.", {"command": S}, ["command"])
 SETTINGS = _fn("open_settings", "Open a page of the Windows settings: bluetooth, display, sound, network-wifi, "
                "windowsupdate, appsfeatures, printers, personalization, notifications, powersleep, ...", {"page": S}, ["page"])
 WINDOWS = _fn("windows", "List the open windows, or act on one by a word of its title.",

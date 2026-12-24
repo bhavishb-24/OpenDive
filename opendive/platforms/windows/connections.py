@@ -107,7 +107,7 @@ def explain(e: BaseException) -> str:
     """One sentence for the window."""
     if isinstance(e, ConnectError):
         return str(e)
-    while isinstance(e, BaseExceptionGroup) and e.exceptions:
+    while getattr(e, "exceptions", None):        # an exception group
         e = e.exceptions[0]
     if isinstance(e, ImportError):
         return "A part of OpenDive is missing. Please run its installer again."

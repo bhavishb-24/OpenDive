@@ -83,9 +83,12 @@ class AppLink:
             else:
                 if not text.strip():
                     return
-                self._id += 1
-                last = {"id": self._id, "who": who, "text": text, "more": more}
-                self.log.append(last)
+                if last and {who, last["who"]} == {"note", "opendive"} and last["text"] == text and now - self._last_at < 3:
+                    last["who"] = "opendive"     # an answer that is also shown as a bubble: one line
+                else:
+                    self._id += 1
+                    last = {"id": self._id, "who": who, "text": text, "more": more}
+                    self.log.append(last)
             self._last_at = now
             msg = {"log": dict(last)}
         self.send(msg)

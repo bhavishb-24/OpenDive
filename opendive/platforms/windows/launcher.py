@@ -17,7 +17,8 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from ...fastpath import FastAction, FastExecutor, _site, normalize, parse_fast, search_in
+from ...fastpath import FastAction, FastExecutor, NeedsModel, _site, normalize, parse_fast, search_in
+from . import privacy, quick
 from . import win32 as w
 
 log = logging.getLogger("opendive.windows.launcher")
@@ -192,9 +193,6 @@ _REDO = ["ctrl", "y"]
 _WINDOW_OPS = {"maximized_vert": w.SW_MAXIMIZE, "windowminimize": w.SW_MINIMIZE}
 
 
-_THING = r"(?: (?:the |my |this )?(?:music|song|track|video|media|playback|podcast))"
-_MEDIA = re.compile(rf"(?:pause|unpause|resume){_THING}|(?P<next>(?:play |skip to )?(?:the )?next (?:song|track)|skip"
-                    rf" (?:this |the )?(?:song|track))|(?P<prev>(?:play |go back to )?(?:the )?(?:previous|last) (?:song|track))")
 _LOCK = re.compile(r"lock (?:my |the |this )?(?:pc|computer|screen|laptop)")
 
 
@@ -210,14 +208,16 @@ def app_command(name: str) -> list[str] | None:
 
 def parse_fast_windows(text: str, models: list | None = None, index: AppIndex | None = None) -> FastAction | None:
     """parse_fast with Windows meanings: installed apps first, Windows shortcuts, no X11 tools."""
-    m = _MEDIA.fullmatch(normalize(text))
-    if m:
-        label, key = (("Next", "XF86AudioNext") if m["next"] else ("Previous", "XF86AudioPrev") if m["prev"]
-                      else ("Play / pause", "XF86AudioPlay"))
-        return FastAction(label, "key", [("keys", [key])])
+    from ...commands import classify_intent, parse_command
+
+    idx = index or INDEX
+    if text and parse_command(text, models or []) is None:
+        guide = classify_intent(text) == "guide"         # "show me how to ...", but "show me my downloads" just opens them
+        fa = quick.places(normalize(text)) if guide else quick.parse_quick(text, idx)
+        if fa is not None:
+            return fa
     if _LOCK.fullmatch(normalize(text)):
         return FastAction("Locking your PC", "window", [("lock", None)])
-    idx = index or INDEX
     m = _IN_APP.fullmatch(normalize(text))
     if m:
         app, q = (m["a"] or m["a2"]).strip(), m["q"] or m["q2"]
@@ -270,6 +270,8 @@ class WindowsFastExecutor(FastExecutor):
         super().__init__(inp, browser, popen=self._launch, active_window_rect=self._foreground_rect)
         self.index = index or INDEX
         self.index.refresh()
+        self.planner = None                      # app.py: where timers and reminders are kept
+        self.text_field = quick.TextField()
 
     def parse(self, text: str, models: list | None = None) -> FastAction | None:
         return parse_fast_windows(text, models, self.index)
@@ -296,17 +298,50 @@ class WindowsFastExecutor(FastExecutor):
             if not w.user32.LockWorkStation():
                 raise RuntimeError("Windows did not lock")
             return True
-        if op != "showwindow":
+        if op == "showwindow":
+            w.user32.ShowWindow(self._front(), arg)
+        elif op == "quit":
+            self._said = quick.close(arg, self.index)
+        elif op == "size":
+            self._said = quick.resize(*arg, self.index)
+        elif op == "snap":
+            quick.snap(*arg, self.index, _start, self._front)
+        elif op == "folder":
+            _start("explorer.exe", arg)
+        elif op == "page":
+            _start("ms-settings:" + arg)
+        elif op == "media":
+            self._said = quick.media(arg, self.inp.keypress, sound_is_playing)
+        elif op == "say":
+            self._said = quick.say(arg)
+        elif op == "dark":
+            quick.dark_mode(arg)
+        elif op == "brightness":
+            self._said = quick.brightness(*arg, w.user32.GetForegroundWindow())
+        elif op == "sleep":
+            quick.sleep()
+        elif op in ("timer", "timer_off", "timer_left", "reminder"):
+            self._said = quick.later(op, arg, self.planner)
+        elif op == "type":
+            if privacy.is_private(w.user32.GetForegroundWindow()) or not self.text_field():
+                raise NeedsModel("no text field has the keyboard")
+            self.inp.type_text(arg)
+        else:
             return False
+        return True
+
+    @staticmethod
+    def _front() -> int:
         hwnd = w.user32.GetForegroundWindow()
         if not hwnd or w.window_class(hwnd) in ("Progman", "WorkerW", "Shell_TrayWnd") or w.window_pid(hwnd) == os.getpid():
             raise RuntimeError("no window is active")
-        w.user32.ShowWindow(hwnd, arg)
-        return True
+        return hwnd
 
     def _activate(self, name: str) -> bool:
         n = _norm(name)
         wanted = {n, *ALIASES.get(n, [])}
+        for hwnd in quick.windows_of(name, self.index)[:1]:
+            return w.bring_to_front(hwnd)
         for hwnd in w.top_windows():
             exe, title = w.process_exe(w.window_pid(hwnd)), _norm(w.window_text(hwnd))
             if exe in wanted or any(t in title for t in wanted):
@@ -330,7 +365,8 @@ def new_volume(current: float, arg: str) -> float:
     return min(1.0, max(0.0, level))
 
 
-def _endpoint_volume():
+def _endpoint(which: str):
+    """The default speaker's "volume" or "meter" interface."""
     import comtypes
     from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
 
@@ -352,6 +388,10 @@ def _endpoint_volume():
             COMMETHOD([], HRESULT, "SetMute", (["in"], b, "mute"), (["in"], P(GUID), "ctx")),
         ]
 
+    class IAudioMeterInformation(IUnknown):
+        _iid_ = GUID("{C02216F6-8C67-4B5B-9D00-D008E73E0064}")
+        _methods_ = [COMMETHOD([], HRESULT, "GetPeakValue", (["out", "retval"], P(f), "peak"))]
+
     class IMMDevice(IUnknown):
         _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
         _methods_ = [COMMETHOD([], HRESULT, "Activate", (["in"], P(GUID), "iid"), (["in"], d, "clsctx"),
@@ -367,12 +407,27 @@ def _endpoint_volume():
     enum = comtypes.CoCreateInstance(GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), IMMDeviceEnumerator,
                                      comtypes.CLSCTX_INPROC_SERVER)
     dev = enum.GetDefaultAudioEndpoint(0, 1)      # render, multimedia
-    return dev.Activate(ctypes.byref(IAudioEndpointVolume._iid_), comtypes.CLSCTX_ALL, None).QueryInterface(IAudioEndpointVolume)
+    face = IAudioEndpointVolume if which == "volume" else IAudioMeterInformation
+    return dev.Activate(ctypes.byref(face._iid_), comtypes.CLSCTX_ALL, None).QueryInterface(face)
+
+
+def sound_is_playing() -> bool | None:
+    """Does anything come out of the speakers? None = cannot be found out."""
+    try:
+        meter = _endpoint("meter")
+        for _ in range(8):                       # a quiet moment in a song is not the end of it
+            if meter.GetPeakValue() > 0.0001:
+                return True
+            time.sleep(0.05)
+        return False
+    except Exception as e:                       # no sound card, or a driver that does not say
+        log.debug("no sound meter: %s", e)
+        return None
 
 
 def set_volume(arg: str) -> None:
     """'mute' | 'unmute' | '+10%' | '-10%' | '40%' on the default output device."""
-    vol = _endpoint_volume()
+    vol = _endpoint("volume")
     if arg in ("mute", "unmute"):
         vol.SetMute(arg == "mute", None)
         return

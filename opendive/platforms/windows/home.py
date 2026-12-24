@@ -89,7 +89,7 @@ class Home(QWidget):
         self.list.setContentsMargins(18, 14, 18, 14)
         self.list.setSpacing(10)
         self.empty = label("What you say and what OpenDive does shows up here.\n\nTry: “Open Spotify and play something relaxing”\n"
-                           "“Remind me in 20 minutes to check the oven”\n“When I say start work, open Outlook and Slack”",
+                           "“Remind me in 20 minutes to check the oven”\n“When I say start work, open Outlook and Slack”\n\nMore ideas: What to say, on the left.",
                            "info")
         self.list.addWidget(self.empty)
         self.list.addStretch(1)

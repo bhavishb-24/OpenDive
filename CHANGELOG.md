@@ -9,6 +9,10 @@
   apps and OpenDive's own windows are left out. Esc Esc or "Done" in the text box ends a recording.
 - The text box (Ctrl+Alt+Space) offers recent requests and learned tasks. Window → Privacy clears the list.
 - "Switch to Slack" works for every installed app.
+- **More that is instant**, without the model: timers and reminders ("set a timer for 10 minutes"), "close Spotify", "put Chrome on the
+  left and Slack on the right", "turn on dark mode", brightness, folders, settings pages, screenshots, the time, the battery, and
+  typing into the text field that is active. "Pause" no longer starts the music when nothing plays. These work even when the daily limit is used up.
+- **What to say**: a page in the window with examples to try.
 - New port in `opendive/platforms/windows`: screen capture, mouse and keyboard, overlay, tray menu, global shortcuts,
   double-Esc, UI Automation, instant commands (installed apps, sites, windows, volume), installer, first-run setup
   and settings window. Linux keeps its own code; `opendive/platforms` picks the right one.

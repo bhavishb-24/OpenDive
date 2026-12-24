@@ -104,12 +104,14 @@ class Planner:
         return None
 
     # -- reminders
-    def add_reminder(self, text: str, at: dt.datetime, run: bool = False) -> dict:
+    def add_reminder(self, text: str, at: dt.datetime, run: bool = False, timer: bool = False) -> dict:
         text = " ".join(text.split())[:500]
         if not text:
             raise ValueError("what should the reminder say?")
         with self._lock:
             r = {"id": secrets.token_hex(4), "text": text, "at": at.replace(microsecond=0).isoformat(), "run": bool(run)}
+            if timer:
+                r["timer"] = True
             self.reminders = sorted([*self.reminders, r], key=lambda x: x["at"])[:200]
             self._save()
             return dict(r)

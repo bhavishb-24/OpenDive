@@ -570,7 +570,7 @@ class Settings(QWidget):
         self.nav = QListWidget()
         self.nav.setAccessibleName("Settings sections")
         self.stack = QStackedWidget()
-        from .pages import Apps, Cost, Privacy, Routines, WatchMe
+        from .pages import Apps, Cost, Ideas, Privacy, Routines, WatchMe
 
         self.apps = self.routines = self.watch = None
         self.home_do = home.do if home is not None else None
@@ -580,7 +580,7 @@ class Settings(QWidget):
             self.nav.addItem("Home")
             self.stack.addWidget(home)
             self.apps, self.routines, self.watch = Apps(home.do), Routines(home.do), WatchMe(home.do)
-            pages = [("Apps", lambda: [self.apps]), ("Routines", lambda: [self.routines]),
+            pages = [("What to say", lambda: [Ideas(self._try)]), ("Apps", lambda: [self.apps]), ("Routines", lambda: [self.routines]),
                      ("Watch me", lambda: [self.watch]), *pages]
         for name, build in (*pages, ("General", self._general), ("OpenAI", self._openai), ("Voice", self._voice),
                             ("Speed", self._speed), ("Gemini", self._gemini), ("Help", self._help)):
@@ -618,6 +618,12 @@ class Settings(QWidget):
             self.watch.set_skills(state["skills"])
         if self.watch is not None and "recording" in state:
             self.watch.set_recording(state["recording"])
+
+    def _try(self, text: str) -> None:
+        self.nav.setCurrentRow(0)
+        home = self.stack.widget(0)
+        home.edit.setText(text)
+        home.edit.setFocus()
 
     def open(self, page: str) -> None:
         for i in range(self.nav.count()):
@@ -993,7 +999,7 @@ def render_previews(out_dir: str | Path, config: Path) -> list[Path]:
                      {"id": "b", "name": "Movie time", "steps": "open Netflix full screen and mute notifications", "at": "", "days": ""}],
         "skills": [{"name": "Weekly report", "steps": 9}],
         "reminders": [{"id": "c", "text": "Check the oven", "at": soon.isoformat(), "run": False}]}})
-    for page in ("apps", "routines", "watch me", "cost", "privacy", "voice"):
+    for page in ("what to say", "apps", "routines", "watch me", "cost", "privacy", "voice"):
         w.settings.open(page)
         snap(w, f"home-{page}")
     w._quitting = True

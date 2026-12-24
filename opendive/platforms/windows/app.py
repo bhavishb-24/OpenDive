@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ... import bus
 from ...config import Config, config_path, load_config
-from . import privacy, process
+from . import privacy, process, quick
 from . import win32 as w
 
 log = logging.getLogger("opendive.windows")
@@ -375,10 +375,20 @@ class App:
         finally:
             self.ui.set_status(bus.WORKING)
 
+    def costs_nothing(self, text: str) -> bool:
+        """Only instant commands: they still work when the daily limit is used up."""
+        from ...intents import split_clauses
+
+        fast = self.backend.runner.fast if self.backend.runner is not None else None
+        found = [fast.parse(c.text) if c.text else None for c in split_clauses(text, final=True)] if fast is not None else []
+        return bool(found) and all(fa is not None and not fa.follow_up and fa.steps[0][0] != "type" for fa in found)
+
     def quick(self, text: str) -> str | None:
         fast = self.backend.runner.fast if self.backend.runner is not None else None
         fa = fast.parse(text) if fast is not None else None
-        return fast.execute(fa) if fa is not None else None
+        if fa is None or fa.steps[0][0] == "type":       # the model has to look where it types
+            return None
+        return fast.execute(fa)
 
     # -- routines, reminders, connected apps
     def make_tools(self) -> None:
@@ -400,6 +410,8 @@ class App:
                                    quick=self.quick, search=self.web_search if b.provider == "openai" else None,
                                    commands=lambda: b.cfg.allow_commands, confirm=self.confirm_command, words=self.names,
                                    speech_hint=lambda: speech.hint(b.cfg, self.names()))
+        if b.runner is not None and b.runner.fast is not None:
+            b.runner.fast.planner = self.planner
         self.spend = Spend(folder / "spending.json")
         b.spend.on_state = self.spend_state
         self._cost_ticks, self._speaker = 0, None
@@ -436,7 +448,9 @@ class App:
             if kind == "late":
                 self.tell("Missed", f"{name} (OpenDive was not running)")
             elif kind == "reminder" and not it.get("run"):
-                self.tell("Reminder", name)
+                self.tell("Timer" if it.get("timer") else "Reminder", name)
+                if it.get("timer"):
+                    quick.ring()
             else:
                 task = it if kind == "routine" else {"id": it["id"], "name": name, "steps": name}
                 self._waiting[task["id"]] = (time.monotonic() + 10, task)
@@ -512,7 +526,7 @@ class App:
         if b.recorder.active or b._pending_skill is not None:        # "done", "call it ...": free, and nothing to repeat later
             return b.submit_text(text)
         self._history = add_history(text)
-        if not self.over_limit():
+        if self.costs_nothing(text) or not self.over_limit():
             self.backend.submit_text(text)
         elif self.dictation is not None:
             self.on_dictation("cancel")

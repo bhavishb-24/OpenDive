@@ -20,6 +20,7 @@ Settings → Help → Run check.
 | `teach_source.py` | "Watch me": clicks and keys from Raw Input, without passwords, private apps and OpenDive's own windows. |
 | `pages.py` | The Apps, Routines, Watch me, Cost and Privacy pages. |
 | `connections.py` | Connected apps: MCP over HTTPS, OAuth sign-in in the browser, keys encrypted with DPAPI. |
+| `quick.py` | Everyday commands without the model: timers, windows, music, brightness, folders, settings pages. |
 | `planner.py` | Routines and reminders (`planner.json`). |
 | `files.py` | Finds files (Windows Search, else the usual folders) and opens documents, never programs. |
 | `desktop.py` | Work without clicking: windows, clipboard, reading and writing documents, web pages, PowerShell, speech. |

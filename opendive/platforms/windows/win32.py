@@ -151,6 +151,11 @@ class GUID(ctypes.Structure):
     _fields_ = [("Data1", wt.DWORD), ("Data2", wt.WORD), ("Data3", wt.WORD), ("Data4", ctypes.c_ubyte * 8)]
 
 
+class SYSTEM_POWER_STATUS(ctypes.Structure):
+    _fields_ = [("ACLineStatus", wt.BYTE), ("BatteryFlag", ctypes.c_ubyte), ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", wt.BYTE),
+                ("BatteryLifeTime", wt.DWORD), ("BatteryFullLifeTime", wt.DWORD)]
+
+
 class NOTIFYICONDATAW(ctypes.Structure):
     _fields_ = [("cbSize", wt.DWORD), ("hWnd", wt.HWND), ("uID", wt.UINT), ("uFlags", wt.UINT),
                 ("uCallbackMessage", wt.UINT), ("hIcon", wt.HANDLE), ("szTip", wt.WCHAR * 128),
@@ -207,6 +212,8 @@ if IS_WINDOWS:
     _d(user32, "IsWindowVisible", wt.BOOL, wt.HWND)
     _d(user32, "IsWindow", wt.BOOL, wt.HWND)
     _d(user32, "IsIconic", wt.BOOL, wt.HWND)
+    _d(user32, "IsZoomed", wt.BOOL, wt.HWND)
+    _d(user32, "SendMessageTimeoutW", wt.LPARAM, wt.HWND, wt.UINT, wt.WPARAM, wt.LPCWSTR, wt.UINT, wt.UINT, wt.LPVOID)
     _d(user32, "ShowWindow", wt.BOOL, wt.HWND, ctypes.c_int)
     _d(user32, "EnumWindows", wt.BOOL, WNDENUMPROC, wt.LPARAM)
     _d(user32, "WindowFromPoint", wt.HWND, wt.POINT)
@@ -293,6 +300,7 @@ if IS_WINDOWS:
     _d(kernel32, "CreateMutexW", wt.HANDLE, wt.LPVOID, wt.BOOL, wt.LPCWSTR)
     _d(kernel32, "CreateEventW", wt.HANDLE, wt.LPVOID, wt.BOOL, wt.BOOL, wt.LPCWSTR)
     _d(kernel32, "SetEvent", wt.BOOL, wt.HANDLE)
+    _d(kernel32, "GetSystemPowerStatus", wt.BOOL, P(SYSTEM_POWER_STATUS))
     _d(advapi32, "OpenProcessToken", wt.BOOL, wt.HANDLE, wt.DWORD, P(wt.HANDLE))
     _d(advapi32, "GetTokenInformation", wt.BOOL, wt.HANDLE, ctypes.c_int, wt.LPVOID, wt.DWORD, P(wt.DWORD))
     _d(advapi32, "GetSidSubAuthorityCount", P(ctypes.c_ubyte), wt.LPVOID)

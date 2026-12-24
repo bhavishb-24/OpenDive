@@ -114,6 +114,7 @@ def app(tmp_path, monkeypatch, recording=False, pending=None):
 
 def test_suggestions(tmp_path, monkeypatch):
     a = app(tmp_path, monkeypatch)
+    a.backend.runner = None
     a.submit("open spotify"), a.submit("What is new?")
     assert a.suggest("") == [("Learned", "weekly report", "do weekly report"), ("Recent", "What is new?", "What is new?"),
                              ("Recent", "open spotify", "open spotify")]

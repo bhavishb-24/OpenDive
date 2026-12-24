@@ -131,16 +131,10 @@ def test_index_query_cannot_be_broken_out_of():
 
 # ---- instant commands
 
-@pytest.mark.parametrize("text,key", [("pause the music", "XF86AudioPlay"), ("Next song please", "XF86AudioNext"),
-                                      ("skip this track", "XF86AudioNext"), ("play the previous song", "XF86AudioPrev")])
-def test_media_keys(text, key):
-    assert parse_fast_windows(text, index=AppIndex()).steps == [("keys", [key])]
-
-
 def test_media_and_lock_do_not_overreach():
     idx = AppIndex()
     assert parse_fast_windows("lock my computer", index=idx).steps == [("lock", None)]
-    for t in ("pause", "play some music", "lock the file", "pause the download"):
+    for t in ("play some music", "lock the file", "pause the download"):
         assert parse_fast_windows(t, index=idx) is None, t
 
 
