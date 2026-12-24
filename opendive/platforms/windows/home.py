@@ -17,6 +17,8 @@ def headline(state: dict) -> tuple[str, str, bool]:
     hint = f"Press {talk} anywhere, or click the button." if talk else "Click the button to start."
     if not state:
         return "Starting…", "This takes a few seconds.", False
+    if state.get("recording"):
+        return "Watching you", f"Show the task, then press {state.get('text_key') or 'Esc twice'} and choose Done.", bool(state.get("active"))
     if state.get("busy"):
         return "Working on it", "Move your mouse to take over, or press Esc twice to stop.", bool(state.get("active"))
     status = state.get("status")

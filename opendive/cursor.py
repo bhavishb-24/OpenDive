@@ -25,6 +25,7 @@ import subprocess
 import threading
 import time
 
+from . import host
 from .input import XTestBackend
 
 log = logging.getLogger("opendive.cursor")
@@ -297,8 +298,24 @@ def _register_cleanup(b) -> None:
             pass
 
 
-def make_cursor_backend(mode: str = "auto", fallback_apps: list | None = None):
+def make_cursor_backend(mode: str = "auto", fallback_apps: list | None = None, wayland_input: str = "auto"):
     """Returns (backend, snapback: bool). mode: auto | mpx | snapback | shared."""
+    if host.IS_MAC:
+        from .platforms import macos
+
+        return macos.make_cursor_backend(mode)
+    if host.IS_WINDOWS:
+        from .platforms import windows
+
+        return windows.make_cursor_backend(mode, fallback_apps)
+    from .platforms.linux.wayland import is_wayland
+
+    if is_wayland():
+        # v0.4: Wayland has no second pointer and the real pointer position can't be read back for a snap-back,
+        # so the portal / uinput pointer is shared (the Ember cursor is still drawn by the overlay)
+        from .input import make_backend
+
+        return make_backend("auto" if wayland_input == "auto" else wayland_input), False
     if mode in ("auto", "mpx"):
         try:
             return MPXBackend(fallback_apps=fallback_apps), False

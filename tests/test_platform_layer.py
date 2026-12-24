@@ -23,14 +23,4 @@ def test_windows_is_complete():
     assert missing(mod) == []
     assert callable(mod.open_target) and callable(mod.make_video_encoder)     # imports on every OS
     assert set(mod._EXPORTS) - set(REQUIRED) <= set(OPTIONAL)
-
-
-@pytest.mark.parametrize("name", ["macos"])
-def test_ports_expose_contract_and_fail_clearly(name):
-    mod = load(name)
-    assert missing(mod) == []
-    with pytest.raises(PlatformNotReady):
-        mod.make_input_backend()
-    with pytest.raises(PlatformNotReady):
-        mod.OverlayHost()
     assert len(REQUIRED) == 9

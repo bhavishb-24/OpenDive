@@ -174,10 +174,10 @@ def test_placeholder_key_is_no_key(tmp_path, monkeypatch):
 
 def test_prompts_talk_about_windows():
     from opendive import gemini
-    from opendive.platforms import localize
+    from opendive import host
 
     if sys.platform.startswith("linux"):
-        assert localize("the user's real Ubuntu Linux desktop (X11)") == "the user's real Ubuntu Linux desktop (X11)"
+        assert host.localize_prompt("the user's real Ubuntu Linux desktop (X11)") == "the user's real Ubuntu Linux desktop (X11)"
     for t in (gemini.BACKEND_PROMPT, gemini.LIVE_INSTRUCTIONS, gemini.GEMINI_PROMPT):
         w = prompts.localize_prompt(t)
         assert "Linux" not in w and "X11" not in w and "XFCE" not in w and "super" not in w.lower().split()
@@ -373,7 +373,9 @@ def test_one_instance_only():
 
     assert process.acquire_single_instance()
     try:
-        code = "from opendive.platforms.windows import process as p; raise SystemExit(0 if p.acquire_single_instance() else 7)"
+        # without main_window it would take a hidden window of an earlier test for an old version, and end this process
+        code = ("from opendive.platforms.windows import process as p; p.main_window = lambda: 0; "
+                "raise SystemExit(0 if p.acquire_single_instance() else 7)")
         assert subprocess.run([sys.executable, "-c", code], timeout=30).returncode == 7
     finally:
         process.release_single_instance()

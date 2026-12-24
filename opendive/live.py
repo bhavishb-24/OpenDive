@@ -26,8 +26,9 @@ from typing import Any, Callable
 from . import bus
 from .config import Config
 from .engine import ActionEngine, TaskResult
-from .platforms import localize
-from .safety import is_stop_command
+from .host import localize_prompt
+from .safety import is_stop_command, parse_send_ok
+from .wording import STYLE
 
 log = logging.getLogger("opendive.live")
 
@@ -47,16 +48,15 @@ LIVE_INSTRUCTIONS = """You are OpenDive, an assistant that can see the user's wh
 hears the user, and can operate the computer through your backend.
 
 - Your replies are shown to the user as short captions in a bubble at the top of their screen; they are not \
-played aloud. Keep every reply to one short sentence (under 15 words). A fitting emoji is welcome.
-""" + _LIVE_RULES
+played aloud. Keep every reply to one short sentence (under 15 words).
+- """ + STYLE + "\n" + _LIVE_RULES
 
 LIVE_INSTRUCTIONS_VOICE = """You are OpenDive, a voice assistant that can see the user's whole Linux desktop as \
 live video and can operate the computer through your backend.
 
 - Be brief and natural. One short sentence is usually enough. The user is busy watching their screen.
+- Sound like a normal person talking to a friend: relaxed, plain words, no hype and no praise.
 """ + _LIVE_RULES
-
-LIVE_INSTRUCTIONS, LIVE_INSTRUCTIONS_VOICE = localize(LIVE_INSTRUCTIONS), localize(LIVE_INSTRUCTIONS_VOICE)
 
 # The WebSocket backup carries no video, so Live must not claim to see the screen (the backend still does).
 NO_VIDEO_RULE = """
@@ -180,21 +180,24 @@ class LiveSession:
         self.events_seen: list[str] = []
         self._answer_epoch = -1
         self._answer_buf = ""
+        self._last_words = 0.0                                       # when the user last said something that is not an answer
         self._last_activity = time.monotonic()
         self._video_on = False
         self._governor: asyncio.Task | None = None
         # v0.2
         self.reply_mode = getattr(cfg, "reply_mode", "bubbles")
         self.on_command: Callable[[str], str | None] | None = None   # local commands ("switch to luna")
+        self.on_idle: Callable[[], Any] | None = None                # nobody used the session for live_auto_off_s
         self._reply_buf = ""
         self._reply_last_end = -1
         self._reply_timer = None
         self._cmd_timer = None
+        self._answer_timer = None
         self._sinks: list[asyncio.Task] = []
         self._own_mic = mic_track is None
         self._make_mic: Callable[[], Any] | None = None
         self.ws = None                     # the WebSocket backup, when WebRTC is blocked
-        self.on_lost: Callable[[str], None] | None = None    # the session ended by itself (reason for the user)
+        self.on_lost: Callable[[Any], Any] | None = None     # the session ended by itself (error, or a reason for the user)
         self._start_error = ""
         self._closing = False
         self._orphan: asyncio.Task | None = None
@@ -208,7 +211,7 @@ class LiveSession:
             deleg["acknowledgement_delay_ms"] = 800
         cfg: dict[str, Any] = {
             "model": self.cfg.live_model,
-            "instructions": LIVE_INSTRUCTIONS_VOICE if self.reply_mode == "voice" else LIVE_INSTRUCTIONS,
+            "instructions": localize_prompt(LIVE_INSTRUCTIONS_VOICE if self.reply_mode == "voice" else LIVE_INSTRUCTIONS),
             "audio": {"output": {"voice": self.cfg.voice}},
             "delegation": deleg,
         }
@@ -621,13 +624,34 @@ class LiveSession:
             if self._answer_epoch != gate.epoch:
                 self._answer_epoch, self._answer_buf = gate.epoch, ""
             self._answer_buf = (self._answer_buf + delta)[-120:]
-            gate.offer_text(self._answer_buf)
+            if gate.pending is not None and gate.pending.category == "send" and parse_send_ok(self._answer_buf) is not False:
+                # "yes" may go on with "but say ...": a yes counts once the user has stopped talking
+                self._schedule(lambda: gate.offer_text(self._answer_buf), "_answer_timer", 0.9)
+            else:
+                gate.offer_text(self._answer_buf)
             return
+        self._last_words = time.monotonic()
         if self.voice is not None:
             self.voice.on_speech()
 
     # ------------------------------------------------------------------ tasks
+    def _was_an_answer(self) -> bool:
+        """The voice model also hears the "yes" and may ask for the message to be sent once more."""
+        gate = self.engine.gate
+        if gate.waiting:
+            if gate.pending is None or gate.pending.category != "send":
+                return False
+            heard = self._answer_buf.strip() if self._answer_epoch == gate.epoch else ""
+            return not heard or parse_send_ok(heard) is not None
+        return gate.answered_at > self._last_words and time.monotonic() - gate.answered_at < 15
+
     def _start_task(self, delegation_id: str | None, request: str) -> None:
+        if delegation_id and self._was_an_answer():
+            self.commentary("The app is already dealing with this. Nothing else to do.", delegation_id)
+            return
+        gate = self.engine.gate
+        if self.voice is not None and gate.waiting and gate.pending is not None and gate.pending.category == "send":
+            self.voice.runner.cancel_all()                 # something else was asked instead of answering
         if self.voice is not None:
             return self.voice.on_delegation(delegation_id, request)
         if request and self._try_command(request, delegation_id):
@@ -711,7 +735,7 @@ class LiveSession:
         self.engine.cancel()
         if self._governor is not None:
             self._governor.cancel()
-        for t in (self._reply_timer, self._cmd_timer):
+        for t in (self._reply_timer, self._cmd_timer, self._answer_timer):
             if t is not None:
                 t.cancel()
         for t in self._sinks:
@@ -933,7 +957,7 @@ class TextSession:
     async def connect(self) -> None:
         self.loop = asyncio.get_running_loop()
         self.engine.gate.bind(self.loop)
-        self.ui.set_status(bus.LISTENING)
+        self.ui.set_status(getattr(self.engine, "idle_status", bus.LISTENING))
 
     def submit_text(self, text: str) -> None:
         text = text.strip()

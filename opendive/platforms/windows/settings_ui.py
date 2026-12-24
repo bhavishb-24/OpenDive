@@ -570,17 +570,18 @@ class Settings(QWidget):
         self.nav = QListWidget()
         self.nav.setAccessibleName("Settings sections")
         self.stack = QStackedWidget()
-        from .pages import Apps, Cost, Privacy, Routines
+        from .pages import Apps, Cost, Privacy, Routines, WatchMe
 
-        self.apps = self.routines = None
+        self.apps = self.routines = self.watch = None
         self.home_do = home.do if home is not None else None
         self.cost, self.privacy = Cost(self), Privacy(self, home.do if home is not None else None)
         pages = [("Cost", lambda: [self.cost]), ("Privacy", lambda: [self.privacy])]
         if home is not None:                       # opened by the running app, see home.py
             self.nav.addItem("Home")
             self.stack.addWidget(home)
-            self.apps, self.routines = Apps(home.do), Routines(home.do)
-            pages = [("Apps", lambda: [self.apps]), ("Routines", lambda: [self.routines]), *pages]
+            self.apps, self.routines, self.watch = Apps(home.do), Routines(home.do), WatchMe(home.do)
+            pages = [("Apps", lambda: [self.apps]), ("Routines", lambda: [self.routines]),
+                     ("Watch me", lambda: [self.watch]), *pages]
         for name, build in (*pages, ("General", self._general), ("OpenAI", self._openai), ("Voice", self._voice),
                             ("Speed", self._speed), ("Gemini", self._gemini), ("Help", self._help)):
             self.nav.addItem(name)
@@ -613,6 +614,10 @@ class Settings(QWidget):
             self.routines.set_routines(state["routines"])
         if self.routines is not None and "reminders" in state:
             self.routines.set_reminders(state["reminders"])
+        if self.watch is not None and "skills" in state:
+            self.watch.set_skills(state["skills"])
+        if self.watch is not None and "recording" in state:
+            self.watch.set_recording(state["recording"])
 
     def open(self, page: str) -> None:
         for i in range(self.nav.count()):
@@ -986,8 +991,9 @@ def render_previews(out_dir: str | Path, config: Path) -> list[Path]:
                  {"id": "home", "name": "Home Assistant", "tools": 21, "ask": False, "status": ""}],
         "routines": [{"id": "a", "name": "Start work", "steps": "open Outlook, open Slack and turn the volume to 30%", "at": "09:00", "days": "weekdays"},
                      {"id": "b", "name": "Movie time", "steps": "open Netflix full screen and mute notifications", "at": "", "days": ""}],
+        "skills": [{"name": "Weekly report", "steps": 9}],
         "reminders": [{"id": "c", "text": "Check the oven", "at": soon.isoformat(), "run": False}]}})
-    for page in ("apps", "routines", "cost", "privacy", "voice"):
+    for page in ("apps", "routines", "watch me", "cost", "privacy", "voice"):
         w.settings.open(page)
         snap(w, f"home-{page}")
     w._quitting = True

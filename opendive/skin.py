@@ -441,6 +441,14 @@ COST_H = 24.0
 COST_TEXT_SIZE = 12.0
 
 
+REC_DOT_W = 12.0
+REC_TEXT = (0xB9, 0x3A, 0x1F)
+
+
+def status_text_w(text: str) -> float:
+    return measure(text, PILL_TEXT_SIZE, "medium") + (REC_DOT_W if text.startswith("Recording") else 0.0)
+
+
 def pill_width(text_w: float) -> float:
     return PILL_PAD_L + text_w + PILL_GAP + STOP_D + (PILL_H - STOP_D) / 2
 
@@ -460,7 +468,12 @@ def paint_status_pill(cv, x: float, y: float, w: float, texts: list[tuple[str, f
     cv.clipRect(skia.Rect.MakeXYWH(x + 4, y, max(0.0, w - STOP_D - 10), h), True)
     for text, a in texts:
         if a > 0.01:
-            draw_text(cv, text, x + PILL_PAD_L, base, PILL_TEXT_SIZE, "medium", PILL_TEXT, a)
+            if text.startswith("Recording"):          # v0.4 teach mode: Ember dot + deep-Ember text (5.3:1 on white)
+                cv.drawCircle(x + PILL_PAD_L + 3.5, y + h / 2, 3.5,
+                              skia.Paint(AntiAlias=True, Color=C(hex_rgb(EMBER), a)))
+                draw_text(cv, text, x + PILL_PAD_L + REC_DOT_W, base, PILL_TEXT_SIZE, "medium", REC_TEXT, a)
+            else:
+                draw_text(cv, text, x + PILL_PAD_L, base, PILL_TEXT_SIZE, "medium", PILL_TEXT, a)
     cv.restore()
     # stop button
     inset = (h - STOP_D) / 2
@@ -738,3 +751,68 @@ def paint_handwriting(cv, x, y, text: str, accent: str, size: float = 30.0, alph
         cv.restore()
     cv.restore()
     return w, asc + desc
+
+
+# --------------------------------------------------------------------------- v0.4 live plan under the pill
+
+PLAN_ROW_H = 19.0
+PLAN_PAD_Y = 7.0
+PLAN_PAD_X = 11.0
+PLAN_TEXT = 11.5
+PLAN_FAIL = (0xD9, 0x30, 0x25)
+PLAN_PENDING_TEXT = (0x6E, 0x6E, 0x73)     # 5.1:1 on white
+
+
+def plan_size(labels: list[str]) -> tuple[float, float]:
+    w = max([measure(t, PLAN_TEXT, "medium") for t in labels] or [60.0]) + PLAN_PAD_X * 2 + 18
+    return min(270.0, max(150.0, w)), PLAN_PAD_Y * 2 + PLAN_ROW_H * len(labels)
+
+
+def paint_plan(cv, x: float, y: float, w: float, rows: list[tuple[str, str, float]], open_k: float,
+               accent: str = EMBER, phase: float = 0.0, more_above: bool = False, more_below: bool = False) -> None:
+    """Small white card under the pill. rows = [(label, status, label_alpha)]; open_k 0..1 expands it downward."""
+    if open_k <= 0.01 or not rows:
+        return
+    full_h = PLAN_PAD_Y * 2 + PLAN_ROW_H * len(rows)
+    h = max(10.0, full_h * open_k)
+    cv.saveLayer(None, skia.Paint(Alphaf=max(0.0, min(1.0, open_k * 1.4))))
+    rr = rrect(x, y, w, h, 10)
+    soft_shadow(cv, rr, ((6.0, 2.5, 0.12), (1.2, 0.6, 0.08)))
+    cv.drawRRect(rr, skia.Paint(AntiAlias=True, Color=skia.Color(255, 255, 255, 250)))
+    cv.drawRRect(rr, skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=0.6,
+                                Color=skia.Color(0, 0, 0, 16)))
+    cv.save()
+    cv.clipRRect(rr, True)
+    acc = hex_rgb(accent)
+    asc, desc = text_metrics(PLAN_TEXT, "medium")
+    for i, (label, status, la) in enumerate(rows):
+        cy = y + PLAN_PAD_Y + PLAN_ROW_H * (i + 0.5)
+        ix = x + PLAN_PAD_X + 5
+        if status == "done":
+            cv.drawCircle(ix, cy, 5.5, skia.Paint(AntiAlias=True, Color=C(acc)))
+            chk = poly_path([(ix - 2.6, cy + 0.1), (ix - 0.6, cy + 2.1), (ix + 2.8, cy - 1.9)], closed=False)
+            cv.drawPath(chk, skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=1.5,
+                                        StrokeCap=skia.Paint.kRound_Cap, StrokeJoin=skia.Paint.kRound_Join,
+                                        Color=skia.Color(255, 255, 255, 255)))
+        elif status == "failed":
+            cv.drawCircle(ix, cy, 5.5, skia.Paint(AntiAlias=True, Color=C(PLAN_FAIL)))
+            p = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=1.5,
+                           StrokeCap=skia.Paint.kRound_Cap, Color=skia.Color(255, 255, 255, 255))
+            cv.drawLine(ix - 2, cy - 2, ix + 2, cy + 2, p)
+            cv.drawLine(ix + 2, cy - 2, ix - 2, cy + 2, p)
+        elif status == "active":
+            pulse = 0.5 + 0.5 * math.sin(phase * 2 * math.pi)
+            cv.drawCircle(ix, cy, 5.0 + 1.6 * pulse, skia.Paint(AntiAlias=True, Color=C(acc, 0.16 + 0.10 * pulse)))
+            cv.drawCircle(ix, cy, 3.2, skia.Paint(AntiAlias=True, Color=C(acc)))
+        else:
+            cv.drawCircle(ix, cy, 4.8, skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=1.2,
+                                                  Color=skia.Color(0, 0, 0, 70)))
+        col = PLAN_FAIL if status == "failed" else PILL_TEXT if status in ("active", "done") else PLAN_PENDING_TEXT
+        weight = "semibold" if status == "active" else "medium"
+        draw_text(cv, label, ix + 11, cy + (asc - desc) / 2 - 0.5, PLAN_TEXT, weight, col, la)
+    for flag, yy in ((more_above, y + 2.5), (more_below, y + full_h - 4.5)):
+        if flag:
+            for d in (-4, 0, 4):
+                cv.drawCircle(x + w / 2 + d, yy, 1.0, skia.Paint(AntiAlias=True, Color=skia.Color(0, 0, 0, 80)))
+    cv.restore()
+    cv.restore()

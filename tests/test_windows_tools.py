@@ -242,6 +242,7 @@ def make_app(tmp_path, monkeypatch, busy=False, locked=False):
     a.busy = lambda: busy
     a.over_limit, a.dictation = lambda: False, None
     a.backend = type("B", (), {"submit_text": lambda _s, t: a.sent.append(t), "stop_or_end": lambda _s: a.sent.append("STOP"),
+                               "recorder": type("R", (), {"active": False})(),
                                "loop": type("L", (), {"call_later": lambda _s, d, f, *x: f(*x)})()})()
     a.ui = type("U", (), {"toast": lambda _s, t, *x: None})()
     return a, clock

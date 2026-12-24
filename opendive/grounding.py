@@ -23,10 +23,13 @@ import shutil
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
 
 import numpy as np
+
+from . import host
 
 log = logging.getLogger("opendive.grounding")
 
@@ -97,6 +100,10 @@ _OCR_OK: bool | None = None
 
 def ocr_available() -> bool:
     global _OCR_OK
+    if host.IS_MAC:
+        from .platforms.macos import ocr
+
+        return ocr.available()
     if _OCR_OK is None:
         try:
             import pytesseract  # type: ignore
@@ -148,6 +155,12 @@ def detect_ocr(rgb: np.ndarray, offset=(0, 0), exclude=(), min_conf: float = 55.
     """Tesseract words merged into phrases (same line, small gaps)."""
     if not ocr_available():
         return []
+    if host.IS_MAC:
+        from .platforms.macos import ocr
+
+        ox, oy = offset
+        els = [UIElement(ox + x, oy + y, w, h, "text", t[:60], "ocr") for x, y, w, h, t in ocr.detect_text(rgb)]
+        return [e for e in els if not _excluded(e, exclude)]
     import pytesseract  # type: ignore
     from PIL import Image
 
@@ -512,6 +525,7 @@ class Grounder:
         self._queue: list = []
         self._busy: set[int] = set()
         self._max = max_cache
+        self._ocr_pool = ThreadPoolExecutor(1, thread_name_prefix="opendive-ocr")
         self._last_ocr: tuple | None = None     # (frame, elements) for re-use on unchanged regions
         self._thread = threading.Thread(target=self._run, name="opendive-grounding", daemon=True)
         self._thread.start()
@@ -575,6 +589,11 @@ class Grounder:
         rgb = frame.rgb()
         off = (frame.region.x, frame.region.y)
         excl = list(self.exclude() or [])
+        text = None
+        if self.use_ocr and self._last_ocr and self._same_pixels(self._last_ocr[0], frame):
+            text = [e for e in self._last_ocr[1] if not _excluded(e, excl)]               # nothing moved since the text was read
+        elif self.use_ocr and host.IS_MAC:               # Vision works outside the interpreter: read text meanwhile
+            text = self._ocr_pool.submit(detect_ocr, rgb, off, excl)
         t1 = time.monotonic()
         cvb = detect_cv(rgb, off, excl) if self.use_cv else []
         ms["cv"] = (time.monotonic() - t1) * 1000
@@ -594,10 +613,14 @@ class Grounder:
         if not self.use_ocr:
             return
         t2 = time.monotonic()
-        ocr = detect_ocr(rgb, off, excl)
+        ocr = detect_ocr(rgb, off, excl) if text is None else text if isinstance(text, list) else text.result()
         ms["ocr"] = (time.monotonic() - t2) * 1000
         self._last_ocr = (frame, ocr)
         self._publish(ElementSet(frame.content_id, merge_elements(at, ocr, cvb), "full", ms))
+
+    @staticmethod
+    def _same_pixels(a, b) -> bool:
+        return a.region == b.region and a.bgra.shape == b.bgra.shape and np.array_equal(a.bgra, b.bgra)
 
     def _reuse_ocr(self, frame) -> list[UIElement]:
         """OCR boxes from an older frame whose pixels did not change (instant text marks)."""

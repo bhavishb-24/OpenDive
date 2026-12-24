@@ -17,7 +17,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from ...fastpath import FastAction, FastExecutor, normalize, parse_fast
+from ...fastpath import FastAction, FastExecutor, _site, normalize, parse_fast, search_in
 from . import win32 as w
 
 log = logging.getLogger("opendive.windows.launcher")
@@ -198,6 +198,16 @@ _MEDIA = re.compile(rf"(?:pause|unpause|resume){_THING}|(?P<next>(?:play |skip t
 _LOCK = re.compile(r"lock (?:my |the |this )?(?:pc|computer|screen|laptop)")
 
 
+_IN_APP = re.compile(r"(?:search|look up|find)(?: on)? (?P<a>[a-z .]+?) for (?P<q>.+)|"
+                     r"(?P<play>play|(?:search|look up|find)(?: for)?) (?P<q2>.+?) (?:on|in) (?:the )?(?P<a2>[a-z0-9 .]+?)(?: app)?")
+
+
+def app_command(name: str) -> list[str] | None:
+    """fastpath._app_cmd: how to start an installed app."""
+    cmd = INDEX.find(name.strip().removeprefix("the ").removesuffix(" app").strip())
+    return [cmd] if cmd else None
+
+
 def parse_fast_windows(text: str, models: list | None = None, index: AppIndex | None = None) -> FastAction | None:
     """parse_fast with Windows meanings: installed apps first, Windows shortcuts, no X11 tools."""
     m = _MEDIA.fullmatch(normalize(text))
@@ -208,12 +218,25 @@ def parse_fast_windows(text: str, models: list | None = None, index: AppIndex | 
     if _LOCK.fullmatch(normalize(text)):
         return FastAction("Locking your PC", "window", [("lock", None)])
     idx = index or INDEX
+    m = _IN_APP.fullmatch(normalize(text))
+    if m:
+        app, q = (m["a"] or m["a2"]).strip(), m["q"] or m["q2"]
+        if idx.find(app):
+            if app == "spotify":                  # inside the app, not on its website
+                return dataclasses.replace(search_in(app, q, m["play"] == "play", app_cmd=lambda n: [idx.find(n)]), app=app)
+            if not _site(app):                        # "search for milk in notes": not a web search
+                return None
+    m = re.fullmatch(r"(?:switch|go back|change) to (?:the )?(?P<w>[a-z0-9 .+&-]{2,30}?)(?: app| window)?", normalize(text))
+    if m and idx.find(m["w"], prefix=False):
+        return FastAction(f"Switching to {m['w'].title()}", "window", [("activate", m["w"])],
+                          site=m["w"] if _site(m["w"]) else "", app=m["w"])
     fa = parse_fast(text, models, which=lambda _c: None)
     name = _spoken_app(text)
     if name and (fa is None or fa.site):
         cmd = idx.find(name, prefix=fa is None)      # "open github" is the site, not GitHub Desktop
         if cmd:
-            return FastAction(f"Opening {name.title()}", "open", [("app", [cmd])], True)
+            return FastAction(f"Opening {name.title()}", "open", [("app", [cmd])], True,
+                              site=name if _site(name) else "", app={"edge": "microsoft edge", "brave": "brave browser"}.get(name, name))
     if fa is None:
         return None
     steps = []
@@ -262,7 +285,13 @@ class WindowsFastExecutor(FastExecutor):
     def _foreground_rect():
         return w.window_rect(w.user32.GetForegroundWindow())
 
-    def _step(self, op: str, arg) -> bool:
+    def front_app(self) -> str:
+        return w.process_exe(w.window_pid(w.user32.GetForegroundWindow()))
+
+    def _host_op(self, op: str, arg) -> bool:
+        if op == "applink":                       # an address the installed app opens, made here (fastpath.APP_SEARCH)
+            _start(arg[1])
+            return True
         if op == "lock":
             if not w.user32.LockWorkStation():
                 raise RuntimeError("Windows did not lock")

@@ -18,7 +18,7 @@ QUIET = "Your microphone is very quiet. Turn it up in the Windows sound settings
 SEARCH_USD = 0.01                                  # per web search, on top of the tokens
 
 # config keys that can change while OpenDive runs; anything else restarts it (takes about two seconds)
-LIVE_KEYS = {"close_to_tray", "settings_theme", "daily_limit_usd", "allow_commands", "speech_pause", "speech_language", "speech_words", "mic_cleanup", "input_device", "private_apps", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
+LIVE_KEYS = {"close_to_tray", "settings_theme", "daily_spend_cap_usd", "daily_token_cap", "live_plan", "allow_commands", "speech_pause", "speech_language", "speech_words", "mic_cleanup", "input_device", "private_apps", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
 
 
 def _shortcuts() -> None:
@@ -78,7 +78,13 @@ class App:
         class Ui(WindowsOverlayUi):
             """The overlay, and the same news for the window."""
 
+            def set_sticky_status(ui, status):
+                ui.sticky = status
+                ui.set_status(status or (bus.LISTENING if self.backend.live else bus.PAUSED))
+                self.link.update(recording=bool(status))
+
             def set_status(ui, status):
+                status = ui.sticky or status             # "Recording…" stays until the user is done
                 super().set_status(status)
                 self.link.update(status=status)
 
@@ -107,6 +113,9 @@ class App:
         self._waiting: dict[str, tuple[float, dict]] = {}
         self._window_env: dict[str, str] = {}
         self._settings = None
+        self._history: list[str] | None = None
+        self._skills: list[dict] = []
+        self._skills_at = 0
         self.backend = None
         self.link = AppLink(self.on_window)
         if window:
@@ -121,6 +130,7 @@ class App:
         self.ui = Ui(self.overlay)
         self.backend = Backend(cfg, self.ui, text_only=text_only, dry_run=dry_run).start()
         self.overlay.annotations = self.backend.annotations
+        self.overlay.suggest = self.suggest
         self.backend.on_quit = self.loop.quit
         self.make_tools()
         self.board = CalibrationBoard()
@@ -147,6 +157,7 @@ class App:
         self.loop.every(1.0, self.check_plans)
         self.loop.every(1.0, self.check_window)
         self.loop.every(1.0, self.check_cost)
+        self.loop.every(1.0, self.check_skills)
         self.publish()
         self.loop.later(3.0, self.log_state)
 
@@ -163,6 +174,11 @@ class App:
             self.backend.toggle_session()
 
     def stop(self) -> None:
+        if self.backend.recorder.active:             # nothing of what was shown gets lost
+            src = self.backend._rec_source
+            if src is not None:
+                src.by_escape = True
+            return self.finish_teaching()
         if self.dictation is not None and self.dictation.active:
             self.dictation.cancel()
         elif self._waiting:                          # a scheduled routine that is about to start
@@ -170,6 +186,36 @@ class App:
             self.ui.toast("Skipped")
         else:
             self.backend.stop_or_end()
+
+    # -- teach mode and the text box
+    def finish_teaching(self) -> None:
+        threading.Thread(target=lambda: self.ui.reply(self.backend.stop_teaching(), True), daemon=True).start()
+
+    def suggest(self, query: str) -> list[tuple[str, str, str]]:
+        """Rows under the text box."""
+        from ...palette import build_rows, load_history, row_command
+
+        if self.backend.recorder.active:
+            return [r for r in (("Save it", "Done", "done"), ("Forget it", "Cancel the recording", "cancel the recording"))
+                    if query.lower() in r[1].lower()]
+        if self.backend._pending_skill is not None:
+            return [("Save as", query, f"call it {query}")] if query and not query.lower().startswith("call it") else []
+        if self._history is None:
+            self._history = load_history()
+        return [("Learned" if k == "skill" else "Recent", t, row_command(k, t))
+                for k, t in build_rows(query, self._history, [s["name"] for s in self._skills], 6)]
+
+    def check_skills(self) -> None:
+        """Tell the window when a task was added or deleted."""
+        store = self.backend.skills
+        try:
+            stamp = store.root.stat().st_mtime_ns
+        except OSError:
+            stamp = 0
+        if stamp != self._skills_at:
+            self._skills_at = stamp
+            self._skills = [{"name": s["name"], "steps": s["steps"]} for s in store.list()]
+            self.link.update(skills=self._skills)
 
     # -- "saver": one request per press instead of a live conversation
     def make_dictation(self):
@@ -274,29 +320,27 @@ class App:
 
     # -- cost
     def over_limit(self) -> bool:
-        limit = self.backend.cfg.daily_limit_usd
-        if limit <= 0 or self.spend.today() < limit:
+        b = self.backend
+        if not b.spend.blocked():
             return False
-        self.ui.toast(f"Today's limit of ${limit:g} is reached. You can change it under Cost in the OpenDive window")
+        self.ui.toast(b.spend.refusal())
         return True
+
+    def spend_state(self, st) -> None:
+        """80% of the daily limit is used, or all of it (opendive/spend.py keeps count)."""
+        self.backend._on_spend_state(st)
+        if st.state == "over":
+            self._waiting.clear()
+            if self.working() or self.backend.gate.waiting:
+                self.backend.stop_or_end()
 
     def check_cost(self) -> None:
         b = self.backend
-        before = self.spend.today()
         self.spend.meter(b.costs.usd)
         self._cost_ticks += 1
         if self._cost_ticks % 15 == 0:
             self.spend.save()
-        now = self.spend.today()
-        self.link.update(spent=[round(now, 2), round(self.spend.month(), 2)])
-        limit = b.cfg.daily_limit_usd
-        if limit > 0 and before < limit <= now:
-            self._waiting.clear()
-            if self.working() or b.gate.waiting:
-                b.stop_or_end()
-            if b.active:
-                b.end_session()
-            self.over_limit()
+        self.link.update(spent=[round(self.spend.today(), 2), round(self.spend.month(), 2)])
 
     async def web_search(self, question: str) -> str:
         """Its own small request, so a key without this tool only loses the search."""
@@ -357,6 +401,7 @@ class App:
                                    commands=lambda: b.cfg.allow_commands, confirm=self.confirm_command, words=self.names,
                                    speech_hint=lambda: speech.hint(b.cfg, self.names()))
         self.spend = Spend(folder / "spending.json")
+        b.spend.on_state = self.spend_state
         self._cost_ticks, self._speaker = 0, None
         self.dictation = self.make_dictation()
         self.link.update(voice="press" if self.dictation is not None else "live")
@@ -439,12 +484,34 @@ class App:
         elif do == "plan_delete":
             self.planner.delete(str(value))
 
+    def on_skill(self, do: str, name: str) -> None:
+        b = self.backend
+        if do == "skill_delete":
+            b.skills.delete(name)
+        elif do == "skill_done":
+            if b.recorder.active:
+                self.finish_teaching()
+        elif self.busy() or b.recorder.active:
+            self.ui.toast("One moment, OpenDive is still busy")
+        elif do == "skill_teach":
+            time.sleep(0.4)                          # the window is getting out of the way
+            self.ui.reply(b.start_teaching(" ".join(name.split())[:60]), True)
+        elif do == "skill_run":
+            time.sleep(0.25)
+            b._replay_task = b.call(b._replay(name))
+
     def show(self) -> None:
         """OpenDive was launched again while it runs."""
         self.open_window()
 
     def submit(self, text: str) -> None:
+        from ...palette import add_history
+
         self.link.say("you", text)
+        b = self.backend
+        if b.recorder.active or b._pending_skill is not None:        # "done", "call it ...": free, and nothing to repeat later
+            return b.submit_text(text)
+        self._history = add_history(text)
         if not self.over_limit():
             self.backend.submit_text(text)
         elif self.dictation is not None:
@@ -465,6 +532,15 @@ class App:
                 self.toggle()
         elif do == "stop":
             self.stop()
+        elif do.startswith("skill_"):
+            if b.quiet_typing and isinstance(value, str):
+                self.on_skill(do, value)
+        elif do == "history_clear":
+            from ...palette import history_path
+
+            history_path().unlink(missing_ok=True)
+            self._history = []
+            self.ui.toast("Recent requests cleared")
         elif do.startswith(("app_", "routine_", "plan_")):
             if self.backend.quiet_typing:              # make_tools has run
                 self.on_tools(do, value)
@@ -556,8 +632,7 @@ class App:
             if model != b.active_model() and diff & {"action_model", "gemini_action_model"}:
                 b.set_model(model, persist=False)
             privacy.names = list(new.private_apps)
-            b.cfg.daily_limit_usd, b.cfg.allow_commands = new.daily_limit_usd, new.allow_commands
-            for k in ("speech_pause", "speech_language", "speech_words", "mic_cleanup", "input_device"):
+            for k in ("allow_commands", "live_plan", "speech_pause", "speech_language", "speech_words", "mic_cleanup", "input_device"):
                 setattr(b.cfg, k, getattr(new, k))                 # used from the next time it listens
             b.cfg.models, b.cfg.gemini_models = new.models, new.gemini_models
             if diff - LIVE_KEYS:
@@ -568,10 +643,11 @@ class App:
 
     def working(self) -> bool:
         b = self.backend
-        return bool(b.engine.busy or b.runner is not None and b.runner.busy)
+        return bool(b.engine.busy or b.runner is not None and b.runner.busy
+                    or b._replay_task is not None and not b._replay_task.done())
 
     def busy(self) -> bool:
-        return (self.working() or self.backend.gate.waiting or self.overlay._text_win is not None
+        return (self.working() or self.backend.gate.waiting or self.backend.recorder.active or self.overlay._text_win is not None
                 or self.dictation is not None and self.dictation.active)
 
     def check_monitors(self) -> None:

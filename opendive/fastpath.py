@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import host
+
 log = logging.getLogger("opendive.fastpath")
 
 _FILL = r"u+m+|u+h+|e+r+m+|e+h+|hmm+|ah+|you know"
@@ -30,6 +32,9 @@ _LEAD = re.compile(r"^(?:(?:hey|hi|ok|okay|please|now|so|and|then|also|alright|w
                    r")(?:[\s,]+|$)|(?:can|could|would|will) you (?:please )?|i want (?:you )?to |i'd like (?:you )?to |"
                    r"let'?s |go ahead and |quickly )+", re.I)
 _TAIL = re.compile(r"(?:[\s,]+(?:please|for me|thanks|thank you|now|right now|real quick|quickly|" + _FILL + r"))+$", re.I)
+
+# "open uh spotify": sounds people make while they think, anywhere in the sentence ("uh huh" is a word)
+_UM = re.compile(r"(?:^|(?<=\s))[,.]?(?:u+m+|u+h+|e+r+m+|hmm+)\b[,.]*(?!\s+huh)(?:\s+|$)", re.I)
 
 SITES = {
     "youtube": ("https://www.youtube.com/", "https://www.youtube.com/results?search_query={q}"),
@@ -51,6 +56,10 @@ SITES = {
     "stack overflow": ("https://stackoverflow.com/", "https://stackoverflow.com/search?q={q}"),
     "duckduckgo": ("https://duckduckgo.com/", "https://duckduckgo.com/?q={q}"),
 }
+# apps that can be sent straight to their search results (used only when the app is installed)
+APP_SEARCH = {"spotify": "spotify:search:{q}", "maps": "maps://?q={q}"}
+BROWSERS = {"safari", "google chrome", "google-chrome", "google-chrome-stable", "chrome", "chromium", "chromium-browser", "firefox",
+            "x-www-browser", "arc", "brave browser", "microsoft edge", "opera", "vivaldi", "duckduckgo", "zen", "orion"}
 # spoken name -> candidate executables (first found wins)
 APPS = {
     "firefox": ["firefox"], "chrome": ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"],
@@ -95,8 +104,14 @@ _URL = re.compile(r"^(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*
 _DOT_WORDS = re.compile(r"\s+dot\s+", re.I)
 
 
-def normalize(text: str) -> str:
+def tidy(text: str) -> str:
+    """The words without um and uh, with their capitals."""
     t = " ".join((text or "").replace("\u2019", "'").split())
+    return re.sub(r",\s*$", "", _UM.sub("", t)).strip()
+
+
+def normalize(text: str) -> str:
+    t = tidy(text)
     t = t.strip(" .!?,;:")
     for _ in range(3):
         t2 = _TAIL.sub("", _LEAD.sub("", t)).strip(" .!?,;:")
@@ -104,6 +119,10 @@ def normalize(text: str) -> str:
             break
         t = t2
     return t.lower()
+
+
+class NeedsModel(Exception):
+    """Raised while running a quick command that turns out to need a look at the screen: the model does it instead."""
 
 
 @dataclass
@@ -116,6 +135,8 @@ class FastAction:
     opens_window: bool = False                   # wait for the screen to change before the next queued intent
     follow_up: str = ""                          # engine task to run after (e.g. "click the first video")
     site: str = ""                               # site key when a known site was opened (contextual search)
+    app: str = ""                                # lower-case name of the app that was opened (contextual search)
+    open_ended: bool = False                     # free words at the end: more may follow ("search for drake | in spotify")
 
     def __repr__(self):
         return f"FastAction({self.label!r}, {self.steps!r})"
@@ -123,6 +144,29 @@ class FastAction:
 
 def _site(name: str):
     return SITES.get(name.strip().lower().removeprefix("the ").strip())
+
+
+def _app_name(cmd: list[str]) -> str:
+    return os.path.basename(cmd[-1].rstrip("/")).removesuffix(".app").lower()
+
+
+def search_in(name: str, q: str, play: bool = False, which: Callable[[str], str | None] | None = None,
+              web: bool = False, app_cmd: Callable[[str], list[str] | None] | None = None) -> FastAction | None:
+    """Search inside a known app or site; the installed app wins over its website, unless `web`."""
+    name, q = name.strip().lower().removeprefix("the ").strip(), q.strip()
+    label = f"Searching {name.title()} for {q}"
+    links = host.IS_MAC and name in APP_SEARCH or (host.IS_WINDOWS or app_cmd) and name == "spotify"      # maps: is macOS only
+    cmd = (app_cmd(name) if app_cmd else _app_cmd(name, which)) if links and not web else None
+    if cmd:
+        follow = (f'Spotify shows the search results for "{q}". Play the first song in the list of songs by double-clicking '
+                  "it. Finish once it is playing.") if play else ""
+        return FastAction(label, "open", [("applink", (cmd[-1], APP_SEARCH[name].format(q=urllib.parse.quote(q, safe=""))))],
+                          True, follow, site=name, app=_app_name(cmd), open_ended=True)
+    s = _site(name)
+    if not s or not s[1]:
+        return None
+    follow = f"Click the first {'video' if 'tube' in name else 'track'} result for \"{q}\" to play it." if play else ""
+    return FastAction(label, "open", [("url", s[1].format(q=urllib.parse.quote_plus(q)))], True, follow, site=name, open_ended=True)
 
 
 def _url_for(word: str) -> str | None:
@@ -135,12 +179,53 @@ def _url_for(word: str) -> str | None:
 
 
 def _app_cmd(name: str, which: Callable[[str], str | None] | None = None) -> list[str] | None:
+    if host.IS_MAC and which is None:
+        from .platforms.macos.apps import app_command
+
+        return app_command(name)
+    if host.IS_WINDOWS and which is None:
+        from .platforms.windows.launcher import app_command
+
+        return app_command(name)
     which = which or shutil.which
     n = name.strip().lower().removeprefix("the ").removesuffix(" app").strip()
     for cand in APPS.get(n, APPS.get("the " + n, [])):
         if which(cand):
             return [cand]
     return None
+
+
+def _shortcut(phrase: str) -> list[str]:
+    keys = SHORTCUTS[phrase]
+    if host.IS_MAC:
+        from .platforms.macos.apps import shortcut
+
+        return shortcut(phrase, keys)
+    return keys
+
+
+def open_target(target: str, browser: str = "") -> str:
+    """Open an installed app or an http(s) address (used by the element engine's `open` tool). Returns its name.
+
+    The target comes from a model, so nothing else is accepted: no files, no other URL schemes, no arguments."""
+    t = target.strip()
+    if re.match(r"^[a-z][a-z0-9+.-]*:", t, re.I) and not re.match(r"^https?://", t, re.I):
+        raise ValueError(f"only apps and http(s) addresses can be opened, not {t[:60]!r}")
+    url = t if re.match(r"^https?://\S+$", t, re.I) else _url_for(t)
+    site = _site(t) if not url else None
+    cmd = None if url else _app_cmd(t)
+    if cmd is None:
+        url = url or (site[0] if site else None)
+        if url is None:
+            raise ValueError(f"no app called {t[:60]!r} is installed")
+        if host.IS_MAC:
+            from .platforms.macos.apps import url_command
+
+            cmd = url_command(url, browser)
+        else:
+            cmd = [*browser.split(), url] if browser else ["xdg-open", url]
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return url or t
 
 
 def parse_fast(text: str, models: list | None = None, which: Callable[[str], str | None] | None = None) -> FastAction | None:
@@ -151,44 +236,48 @@ def parse_fast(text: str, models: list | None = None, which: Callable[[str], str
     if not raw or classify_intent(raw) == "guide" or parse_command(raw, models or []) is not None:
         return None
     t = normalize(raw)
+    if t and host.IS_MAC and which is None:
+        from .platforms.macos.quick import parse_mac
+
+        fa = parse_mac(t, _LEAD.sub("", tidy(raw)))
+        if fa is not None:
+            return fa
     if not t or len(t.split()) > 9:
         return None
     # ---- search / play
     m = re.fullmatch(r"(?:search|look up|find)(?: on)? (?P<site>[a-z .]+?) for (?P<q>.+)"
-                     r"|(?:search|look up)(?: for)? (?P<q2>.+?) on (?P<site2>[a-z .]+)"
-                     r"|play (?P<q3>.+?) on (?P<site3>youtube|you tube|spotify)", t)
+                     r"|(?:search|look up|find)(?: for)? (?P<q2>.+?) (?:on|in) (?:the )?(?P<site2>[a-z .]+?)(?: app)?"
+                     r"|play (?P<q3>.+?) (?:on|in) (?:the )?(?P<site3>youtube|you tube|spotify)(?: app)?", t)
     if m:
         site = m.group("site") or m.group("site2") or m.group("site3")
         q = m.group("q") or m.group("q2") or m.group("q3")
-        s = _site(site or "")
-        if s and s[1]:
-            url = s[1].format(q=urllib.parse.quote_plus(q.strip()))
-            follow = ""
-            if m.group("q3"):
-                follow = f"Click the first {('video' if 'tube' in site else 'track')} result for \"{q.strip()}\" to play it."
-            return FastAction(f"Searching {site.strip().title()} for {q.strip()}", "open", [("url", url)], True, follow,
-                              site=site.strip())
+        fa = search_in(site or "", q, bool(m.group("q3")), which)
+        if fa is not None:
+            return fa
+        if site and _app_cmd(site, which):                # "search for milk in notes": not a web search
+            return None
     m = re.fullmatch(r"(?:google|search for|search the web for|search google for) (?P<q>.+)", t)
     if m and len(m.group("q").split()) <= 7:
         return FastAction(f"Searching for {m.group('q')}", "open",
-                          [("url", "https://www.google.com/search?q=" + urllib.parse.quote_plus(m.group("q")))], True)
+                          [("url", "https://www.google.com/search?q=" + urllib.parse.quote_plus(m.group("q")))], True, open_ended=True)
     # ---- open / launch / go to
     m = re.fullmatch(r"(?:open|open up|launch|start|go to|goto|visit|bring up|pull up|take me to|navigate to)(?: the)? (?P<x>.+?)"
-                     r"(?: website| site| page| in (?:the )?browser| app| application)?", t)
+                     r"(?P<web> website| site| page| (?:in|on) (?:the |my )?browser)?(?P<app> app| application)?", t)
     if m:
         x = m.group("x").strip()
         url = _url_for(x)
         if url:
             return FastAction(f"Opening {x}", "open", [("url", url)], True)
         s = _site(x)
-        if s:
+        cmd = None if m.group("web") and s else _app_cmd(x, which)
+        if s and not cmd:                                  # the installed app wins, unless the browser was asked for
             return FastAction(f"Opening {x.title()}", "open", [("url", s[0])], True,
                               site=x.removeprefix("the ").strip())
         if x in ("new tab", "a new tab"):
-            return FastAction("New tab", "key", [("keys", ["ctrl", "t"])])
-        cmd = _app_cmd(x, which)
+            return FastAction("New tab", "key", [("keys", _shortcut("new tab"))])
         if cmd:
-            return FastAction(f"Opening {x.title()}", "open", [("app", cmd)], True)
+            return FastAction(f"Opening {x.title()}", "open", [("app", cmd)], True,
+                              site=x.removeprefix("the ").strip() if s else "", app=_app_name(cmd))
         return None
     # ---- scrolling
     m = re.fullmatch(r"scroll (?P<d>down|up|left|right)(?: (?P<amt>a (?:little )?bit|a little|a lot|more|all the way|to the (?:top|bottom)))?"
@@ -218,7 +307,7 @@ def parse_fast(text: str, models: list | None = None, which: Callable[[str], str
         n = {"twice": 2, "two times": 2, "three times": 3}.get(m.group("n") or "", 1)
         if k in KEYS:
             return FastAction(f"Pressed {k}", "key", [("keys", KEYS[k])] * n)
-        combo = re.fullmatch(r"((?:ctrl|control|alt|shift|super)(?:\s*(?:\+|plus|-)\s*|\s+))+([a-z0-9]|f\d{1,2}|enter|tab|delete|escape|"
+        combo = re.fullmatch(r"((?:ctrl|control|alt|shift|super|cmd|command|option)(?:\s*(?:\+|plus|-)\s*|\s+))+([a-z0-9]|f\d{1,2}|enter|tab|delete|escape|"
                              r"left|right|up|down|home|end|space)", k)
         if combo:
             parts = [p for p in re.split(r"\s*(?:\+|plus|-)\s*|\s+", k) if p]
@@ -226,7 +315,7 @@ def parse_fast(text: str, models: list | None = None, which: Callable[[str], str
             return FastAction(f"Pressed {'+'.join(parts)}", "key", [("keys", parts)])
         return None
     if t in SHORTCUTS:
-        return FastAction(t.capitalize(), "key", [("keys", SHORTCUTS[t])])
+        return FastAction(t.capitalize(), "key", [("keys", _shortcut(t))])
     # ---- volume
     m = re.fullmatch(r"(?:turn (?:the )?(?:volume|sound) (?P<a>up|down)|(?:volume|sound) (?P<b>up|down)|turn it (?P<c>up|down)|"
                      r"(?P<lo>louder)|(?P<qu>quieter|softer))(?: a (?:bit|little)| a lot)?", t)
@@ -249,7 +338,11 @@ def parse_fast(text: str, models: list | None = None, which: Callable[[str], str
         return FastAction("Minimized", "window", [("xdotool", ["getactivewindow", "windowminimize"])])
     m = re.fullmatch(r"(?:switch|go back|change) to (?P<w>[a-z0-9 ]{2,30})", t)
     if m:
-        w = m.group("w").strip().removeprefix("the ")
+        w = m.group("w").strip().removeprefix("the ").removesuffix(" app")
+        if host.IS_MAC and which is None:                  # any installed app; everything else is for the model
+            return FastAction(f"Switching to {w.title()}", "window", [("activate", w)],
+                              site=w if _site(w) else "", app=_app_name(_app_cmd(w))) \
+                if _app_cmd(w) else None
         if w in APPS or _site(w) is None and len(w.split()) == 1:
             return FastAction(f"Switching to {w.title()}", "window", [("activate", w)])
     return None
@@ -277,6 +370,7 @@ class FastExecutor:
                                                               start_new_session=True))
         self._active_rect = active_window_rect or self._xdotool_active_rect
         self.history: list[tuple[float, str]] = []
+        self._said = ""                          # what a step found out, shown instead of the label
 
     def _xdotool_active_rect(self):
         if not shutil.which("xdotool"):
@@ -288,13 +382,20 @@ class FastExecutor:
         except Exception:
             return None
 
+    def _host_op(self, op: str, arg) -> bool:
+        """Platform hook: True when the step was handled (macos/apps.py, windows/launcher.py)."""
+        return False
+
     def execute(self, fa: FastAction) -> str:
         """Blocking (run it in a thread). Returns a short result; raises on failure."""
         t0 = time.monotonic()
+        self._said = ""
         ev = getattr(self.inp, "cancel_event", None)
         if ev is not None:
             ev.clear()               # a new command: an earlier Stop must not abort it
         for op, arg in fa.steps:
+            if self._host_op(op, arg):
+                continue
             if op == "url":
                 cmd = (self.browser.split() + [arg]) if self.browser else ["xdg-open", arg]
                 self._popen(cmd)
@@ -335,17 +436,13 @@ class FastExecutor:
                     if not cmd:
                         raise RuntimeError(f"no window called {arg}")
                     self._popen(cmd)
-            elif not self._step(op, arg):
+            else:
                 raise ValueError(f"unknown fast op {op}")
         ms = (time.monotonic() - t0) * 1000
         self.history.append((ms, fa.label))
         del self.history[:-50]
         log.info("fast-path: %s (%.0f ms)", fa.label, ms)
-        return fa.label
-
-    def _step(self, op: str, arg) -> bool:
-        """Platform-specific steps (platforms/*). True when handled."""
-        return False
+        return self._said or fa.label
 
     def _activate(self, name: str) -> bool:
         if not shutil.which("wmctrl"):

@@ -10,6 +10,7 @@ sounddevice>=0.4
 httpx>=0.27
 websockets>=13        # backup voice connection when the network blocks WebRTC
 tomli>=2.0; python_version < "3.11"
+pyopenssl<26.5; python_version < "3.11"   # aiortc 1.15 (the last one for 3.10) hangs with 26.5
 # ---- Windows only (install.ps1)
 skia-python>=87.6; sys_platform == "win32"
 comtypes>=1.4; sys_platform == "win32"
@@ -21,5 +22,5 @@ pypdf>=5; sys_platform == "win32"              # reading PDFs
 # skia-python>=87.6            # Skydive-size overlay, animations and the app icon (apt: libegl1); fallback: cairo overlay
 # opencv-python-headless>=4.8  # icon/button boxes for set-of-marks; fast video scaling (v0.3)
 # pytesseract>=0.3.10          # OCR text boxes for set-of-marks (apt: tesseract-ocr)
-# google-genai>=3.0            # v0.3 Gemini provider (Gemini Live + Computer Use)
+# google-genai>=2.33           # v0.3 Gemini provider (Gemini Live + Computer Use)
 # or: pip install ".[all]"

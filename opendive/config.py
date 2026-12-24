@@ -33,6 +33,7 @@ CURSOR_MODES = ("auto", "mpx", "snapback", "shared")
 IS_WINDOWS = sys.platform == "win32"
 # Windows reserves most Win+key shortcuts for itself; Ctrl+Shift+Space is also what ChatGPT's Skydive uses there
 DEFAULT_HOTKEY, DEFAULT_TEXT_HOTKEY = (("<Control><Shift>space", "<Control><Alt>space") if IS_WINDOWS else
+                                       ("<Ctrl><Alt>space", "<Ctrl><Alt>t") if sys.platform == "darwin" else
                                        ("<Super><Shift>space", "<Super><Shift>t"))
 
 import logging as _logging
@@ -103,16 +104,23 @@ class ModelInfo:
     price_out: float          # USD per 1M output tokens
     grounding: str            # default for grounding = "auto": off | snap | marks
     note: str = ""
+    recommended: bool = False  # v0.4: "Recommended" badge in the model pickers
 
 
 KNOWN_MODELS: dict[str, ModelInfo] = {
     "gpt-6.1-terra": ModelInfo("gpt-6.1-terra", "Terra", 1.00, 0.05, 5.00, "off",
-                               "precise computer use (default); v0.1 behaviour, no marks"),
+                               "precise computer use (default); v0.1 behaviour, no marks", recommended=True),
     "gpt-6-luna": ModelInfo("gpt-6-luna", "Luna", 0.10, 0.01, 0.50, "marks",
                             "10x cheaper; set-of-marks grounding + snapping keep clicks accurate"),
 }
 GROUNDING_MODES = ("off", "snap", "marks")
 CACHE_WRITE_MULTIPLIER = 1.25     # prompt-caching guide: 30-min cache writes cost 1.25x input (GPT-5.6+)
+
+
+
+
+_MAC = sys.platform == "darwin"
+GEMINI_ACTIONS = ("elements", "computer_use")
 
 
 def model_info(name: str) -> ModelInfo | None:
@@ -122,6 +130,21 @@ def model_info(name: str) -> ModelInfo | None:
 def model_label(name: str) -> str:
     mi = model_info(name)
     return mi.label if mi else name
+
+
+RECOMMENDED_MODEL = "gpt-6.1-terra"
+
+
+def is_recommended(name: str) -> bool:
+    mi = model_info(name)
+    return bool(mi and mi.recommended)
+
+
+def picker_label(name: str) -> str:
+    """Model label for menus / pickers: 'Terra  (gpt-6.1-terra)  · Recommended'."""
+    mi = model_info(name)
+    base = f"{mi.label}  ({name})" if mi else name
+    return base + ("  · Recommended" if is_recommended(name) else "")
 
 
 @dataclass
@@ -201,7 +224,7 @@ class Config:
     load_warnings: list = field(default_factory=list, repr=False, compare=False)
 
     # --- v0.3 ------------------------------------------------------------------------
-    provider: str = "openai"            # "openai" | "gemini" (Gemini REPLACES OpenAI entirely when chosen)
+    provider: str = "gemini" if _MAC else "openai"      # "openai" | "gemini" (Gemini REPLACES OpenAI entirely when chosen)
     gemini_api_key: str = ""            # or [gemini] api_key, or env GEMINI_API_KEY / GOOGLE_API_KEY
     gemini_live_model: str = "gemini-live-1"          # Live API (BidiGenerateContent, google-genai SDK)
     gemini_action_model: str = "gemini-helium"        # Computer Use tool (ENVIRONMENT_DESKTOP)
@@ -212,6 +235,12 @@ class Config:
     price_gemini_in_per_m: float = 0.0  # USD per 1M tokens for the cost pill (0 = show tokens instead)
     price_gemini_out_per_m: float = 0.0
     gemini_max_retries: int = 4         # 429 / RESOURCE_EXHAUSTED retries (free tier) with backoff
+    # "elements": quick models pick numbered on-screen elements (1-3 s a step); "computer_use": Gemini Computer Use
+    gemini_actions: str = "elements" if _MAC else "computer_use"
+    gemini_elements_model: str = "gemini-3.5-flash-lite"
+    gemini_elements_models: list = field(default_factory=lambda: [      # menu, and fallbacks when one is busy
+        "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen"])
+    live_auto_off_s: int = 180 if _MAC else 0     # Gemini: close the microphone after this long without activity (0 = never)
     # speed
     early_start: bool = True            # act on the live partial transcript ("open youtube, ummm...")
     fast_path: bool = True              # instant local commands (open firefox/url, scroll, press enter, volume...)
@@ -228,8 +257,6 @@ class Config:
     speech_language: str = ""           # Windows: two-letter code; "" = the languages set up in Windows
     speech_words: list = field(default_factory=list)      # Windows: names and words that are often misheard
     mic_cleanup: bool = True            # Windows: noise and echo filters, and turns a quiet microphone up
-    settings_theme: str = "system"      # Windows settings window: system | light | dark
-    daily_limit_usd: float = 0.0        # Windows: stop when today's estimated cost reaches this (0 = no limit)
     allow_commands: bool = True         # Windows: PowerShell commands; each one is shown and asked for
     close_to_tray: bool = False         # Windows: closing the window keeps OpenDive running next to the clock
     private_apps: list = field(default_factory=lambda: ["1Password", "Bitwarden", "KeePass", "KeePassXC", "Dashlane",
@@ -243,6 +270,18 @@ class Config:
     capture_damage: bool = True         # XDamage-driven capture: no grabs while nothing on screen changes
     overlay_idle_animation: bool = True  # breathing orb while idle (cached sprites); false = 0 fps when idle
     settings_first_run_done: bool = False
+
+    # --- v0.4 ------------------------------------------------------------------------
+    daily_spend_cap_usd: float = 0.0 if IS_WINDOWS else 2.00   # stop + refuse new tasks once today's spend reaches this (0 = off)
+    daily_token_cap: int = 2_000_000    # same, in tokens, for Gemini without configured prices (0 = off)
+    settings_theme: str = "system"      # settings app: system (GTK prefer-dark / XFCE theme) | light | dark
+    palette_hotkey: str = "<Ctrl><Alt>p" if _MAC else "" if IS_WINDOWS else "<Super>space"  # Windows: part of the text box;
+    # command palette (typed box); also in the tray menu
+    check_updates: bool = True          # Mac download: ask GitHub once a day for a new version
+    live_plan: bool = True              # multi-step tasks show a tiny checklist under the pill
+    teach_screenshot_interval_s: float = 2.0  # teach mode: periodic screenshots while recording
+    wayland_input: str = "auto"         # Wayland: auto (RemoteDesktop portal, else uinput) | portal | uinput
+    wayland_overlay: str = "auto"       # Wayland: auto (layer-shell, else XWayland) | layer-shell | xwayland
 
     debug: bool = False
 
@@ -338,6 +377,8 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
             if strict:
                 raise ConfigError(f"{src}: bad value for {k}: {v!r}") from e
             warnings.append(f"ignoring bad value for {k} in {src}: {v!r}")
+    if "daily_limit_usd" in flat:                  # what the Windows port called it before 0.5
+        flat.setdefault("daily_spend_cap_usd", flat["daily_limit_usd"])
     for k, v in flat.items():
         if k in _FIELDS and k not in ("explicit", "prices_for", "load_warnings"):
             put(k, v, str(p))
@@ -370,8 +411,15 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
     if cfg.provider not in PROVIDERS:
         warnings.append(f"unknown provider {cfg.provider!r}; using openai")
         cfg.provider = "openai"
+    if cfg.settings_theme not in ("system", "light", "dark"):
+        cfg.settings_theme = "system"
+    if cfg.daily_spend_cap_usd < 0:
+        cfg.daily_spend_cap_usd = 0.0
     if cfg.cursor_mode not in CURSOR_MODES:
         cfg.cursor_mode = "snapback"
+    if cfg.gemini_actions not in GEMINI_ACTIONS:
+        warnings.append(f"unknown gemini_actions {cfg.gemini_actions!r}; using the default")
+        cfg.gemini_actions = Config.gemini_actions
     if cfg.action_model and cfg.action_model not in cfg.models:
         cfg.models = list(cfg.models) + [cfg.action_model]
     if cfg.gemini_action_model and cfg.gemini_action_model not in cfg.gemini_models:
@@ -380,6 +428,11 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
         if getattr(cfg, k) < 1:
             setattr(cfg, k, 1)
     return cfg
+
+
+def has_key(cfg: "Config") -> bool:
+    """Is there an API key for the selected provider?"""
+    return bool(cfg.gemini_api_key if cfg.provider == "gemini" else cfg.api_key)
 
 
 def grounding_mode(cfg: "Config", model: str | None = None) -> str:
@@ -492,10 +545,12 @@ def persist_settings(updates: dict[str, Any], path: Path | None = None, table: s
 V03_NEW_KEYS = ("provider", "early_start", "fast_path", "warm_connections", "precompute_marks", "cursor_mode",
                 "video_encoder", "video_on_change", "capture_damage", "overlay_idle_animation", "gemini_live_model",
                 "gemini_action_model")
+V04_NEW_KEYS = ("daily_spend_cap_usd", "settings_theme", "palette_hotkey", "live_plan")
+THEMES = ("system", "light", "dark")
 
 
 def migrate_config(path: Path | None = None) -> list[str]:
-    """Upgrade helper (install.sh): add the v0.3 keys that are missing, with their defaults.
+    """Upgrade helper (install.sh): add the v0.3 / v0.4 keys that are missing, with their defaults.
 
     Never changes a value that is already in the file and never touches comments or other tables.
     Returns the keys that were added."""
@@ -509,7 +564,7 @@ def migrate_config(path: Path | None = None) -> list[str]:
     have = set(raw.get("opendive", {}) if isinstance(raw.get("opendive"), dict) else {})
     have |= {k for k, v in raw.items() if not isinstance(v, dict)}
     defaults = Config()
-    missing = {k: getattr(defaults, k) for k in V03_NEW_KEYS if k not in have}
+    missing = {k: getattr(defaults, k) for k in (*V03_NEW_KEYS, *V04_NEW_KEYS) if k not in have}
     if missing:
         persist_settings(missing, p)
     return list(missing)
@@ -538,14 +593,14 @@ live_idle_timeout_s = 30   # standby billing ($0.02/min) when nobody speaks
 live_transport = "auto"    # auto | webrtc | websocket (for networks that block UDP; Live then gets no video)
 monitor = 0                # 0 = all monitors
 show_cost_pill = true
-hotkey = "@HOTKEY@"
+hotkey = "{hotkey}"
 # --- v0.2 ---
 models = ["gpt-6.1-terra", "gpt-6-luna"]   # offered in the tray / right-click pill menu
 grounding = "auto"         # auto | off | snap | marks  (auto: off for terra, marks for luna)
 reply_mode = "bubbles"     # bubbles (silent, on screen) | voice | both
 guide_timeout_s = 8
 # --- v0.3 ---
-provider = "openai"        # "openai" or "gemini" (Gemini replaces OpenAI entirely; key in [gemini] below)
+provider = "{provider}"        # "openai" or "gemini" (Gemini replaces OpenAI entirely; key in [gemini] below)
 early_start = true         # start acting on the live partial transcript
 fast_path = true           # instant local commands: open firefox / youtube / <url>, scroll, press enter, volume...
 cursor_mode = "snapback"   # snapback (default) | mpx (experimental, can block typing in some apps) | shared
@@ -553,10 +608,17 @@ video_encoder = "auto"     # auto (Intel VAAPI if available) | vaapi | software
 video_on_change = true
 capture_damage = true
 overlay_idle_animation = true
+# --- v0.4 ---
+daily_spend_cap_usd = {cap} # stop and refuse new tasks once today's spend reaches this (0 = off)
+settings_theme = "system"  # system | light | dark  (settings window)
+palette_hotkey = "{palette}"   # command palette
+check_updates = true       # mac download: ask github once a day for a new version
+live_plan = true           # checklist under the pill for multi-step tasks
 
 [gemini]
 api_key = ""               # or export GEMINI_API_KEY=...
-""".replace("@HOTKEY@", DEFAULT_HOTKEY)
+""".replace("{hotkey}", Config.hotkey).replace("{provider}", Config.provider).replace("{palette}", Config.palette_hotkey).replace(
+    "{cap}", f"{Config.daily_spend_cap_usd:.2f}")
 
 
 def write_sample_config(path: Path | None = None) -> Path:

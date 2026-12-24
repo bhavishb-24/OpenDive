@@ -133,6 +133,20 @@ class RAWINPUT_KB(ctypes.Structure):
     _fields_ = [("header", RAWINPUTHEADER), ("keyboard", RAWKEYBOARD), ("_pad", ctypes.c_ubyte * 32)]
 
 
+class RAWMOUSE(ctypes.Structure):
+    _fields_ = [("usFlags", wt.USHORT), ("_align", wt.USHORT), ("usButtonFlags", wt.USHORT), ("usButtonData", wt.USHORT),
+                ("ulRawButtons", wt.ULONG), ("lLastX", wt.LONG), ("lLastY", wt.LONG), ("ulExtraInformation", wt.ULONG)]
+
+
+class RAWINPUT_MS(ctypes.Structure):
+    _fields_ = [("header", RAWINPUTHEADER), ("mouse", RAWMOUSE), ("_pad", ctypes.c_ubyte * 32)]
+
+
+class PAINTSTRUCT(ctypes.Structure):
+    _fields_ = [("hdc", wt.HDC), ("fErase", wt.BOOL), ("rcPaint", wt.RECT), ("fRestore", wt.BOOL),
+                ("fIncUpdate", wt.BOOL), ("rgbReserved", ctypes.c_ubyte * 32)]
+
+
 class GUID(ctypes.Structure):
     _fields_ = [("Data1", wt.DWORD), ("Data2", wt.WORD), ("Data3", wt.WORD), ("Data4", ctypes.c_ubyte * 8)]
 
@@ -172,6 +186,13 @@ if IS_WINDOWS:
     _d(user32, "GetKeyboardLayout", wt.HANDLE, wt.DWORD)
     _d(user32, "MapVirtualKeyW", wt.UINT, wt.UINT, wt.UINT)
     _d(user32, "GetAsyncKeyState", ctypes.c_short, ctypes.c_int)
+    _d(user32, "GetKeyState", ctypes.c_short, ctypes.c_int)
+    _d(user32, "ToUnicodeEx", ctypes.c_int, wt.UINT, wt.UINT, ctypes.c_void_p, wt.LPWSTR, ctypes.c_int, wt.UINT, wt.HANDLE)
+    _d(user32, "BeginPaint", wt.HDC, wt.HWND, P(PAINTSTRUCT))
+    _d(user32, "EndPaint", wt.BOOL, wt.HWND, P(PAINTSTRUCT))
+    _d(user32, "InvalidateRect", wt.BOOL, wt.HWND, wt.LPVOID, wt.BOOL)
+    _d(user32, "FillRect", ctypes.c_int, wt.HDC, P(wt.RECT), wt.HANDLE)
+    _d(user32, "DrawTextW", ctypes.c_int, wt.HDC, wt.LPCWSTR, ctypes.c_int, P(wt.RECT), wt.UINT)
     _d(user32, "GetForegroundWindow", wt.HWND)
     _d(user32, "SetForegroundWindow", wt.BOOL, wt.HWND)
     _d(user32, "AllowSetForegroundWindow", wt.BOOL, wt.DWORD)
@@ -259,6 +280,7 @@ if IS_WINDOWS:
     _d(gdi32, "CreateFontW", wt.HANDLE, *([ctypes.c_int] * 5), *([wt.DWORD] * 8), wt.LPCWSTR)
     _d(kernel32, "GetModuleHandleW", wt.HMODULE, wt.LPCWSTR)
     _d(kernel32, "GetCurrentThreadId", wt.DWORD)
+    _d(kernel32, "GetTickCount", wt.DWORD)
     _d(kernel32, "GetCurrentProcess", wt.HANDLE)
     _d(kernel32, "GlobalAlloc", wt.HGLOBAL, wt.UINT, ctypes.c_size_t)
     _d(kernel32, "GlobalLock", wt.LPVOID, wt.HGLOBAL)

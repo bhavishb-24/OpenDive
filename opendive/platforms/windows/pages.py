@@ -254,6 +254,64 @@ class Routines(QWidget):
                                  label("None. Say “remind me in 20 minutes to check the oven”.", "info"))
 
 
+class WatchMe(QWidget):
+    """Tasks the user has shown once (teach mode)."""
+
+    def __init__(self, do):
+        super().__init__()
+        from .settings_ui import button, card, label
+
+        self.do = do
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(14)
+        v.addWidget(label("Do a task once and OpenDive learns it. It finds the buttons again by their name or picture, also when "
+                          "they moved. Later say “do” and the name.", "text"))
+        self.skills = QVBoxLayout()
+        self.skills.setSpacing(14)
+        v.addLayout(self.skills)
+        self.skill = _edit("Name, for example: weekly report")
+        self.skill.returnPressed.connect(self._teach)
+        self.teach = button("Show it", self._teach)
+        self.skill_info = label("", "desc")
+        v.addWidget(card(_box(label("Show me something new", "rowtitle"), _line(self.skill, self.teach, stretch=False),
+                              self.skill_info)))
+        self.recording = False
+        self.set_recording(False)
+        self.set_skills([])
+
+    def _teach(self) -> None:
+        name = self.skill.text().strip()
+        if self.recording:
+            self.do("skill_done", "")
+        elif name:
+            self.skill.clear()
+            self.window().showMinimized()
+            self.do("skill_teach", name)
+        else:
+            self.skill.setFocus()
+
+    def set_recording(self, on: bool) -> None:
+        self.recording = on
+        self.teach.setText("Done" if on else "Show it")
+        self.skill.setEnabled(not on)
+        self.skill_info.setText(
+            "OpenDive is watching. Click Done when you are finished." if on else
+            "Your clicks, typing and small pictures of the screen are saved on this PC only. If a button cannot be found "
+            "later, your AI provider gets a picture of the screen to look for it. Password fields and private apps are "
+            "left out, but don't type anything secret elsewhere.")
+
+    def set_skills(self, items: list[dict]) -> None:
+        from .settings_ui import button, card, row
+
+        _clear(self.skills)
+        rows = [row(s["name"], f"{s['steps']} step{'s' * (s['steps'] != 1)}",
+                    button("Run", lambda n=s["name"]: (self.window().showMinimized(), self.do("skill_run", n))),
+                    button("Delete", lambda n=s["name"]: self.do("skill_delete", n))) for s in items]
+        if rows:
+            self.skills.addWidget(card(*rows))
+
+
 MODES = [("saver", "Lowest cost", "Press, say one request, done. About half a cent per minute of speech. The cheap model tries "
           "first and hands over when it gets stuck."),
          ("balanced", "Balanced", "Live conversation, $0.05 per minute while you talk, and it stops by itself after two quiet "
@@ -279,7 +337,7 @@ class Cost(QWidget):
         self.buttons = {m: button("Use", lambda m=m: self.choose(m)) for m, _n, _d in MODES}
         v.addWidget(card(*(row(n, d, self.buttons[m]) for m, n, d in MODES)))
         v.addWidget(card(row("Stop for today at", "OpenDive stops when its own estimate reaches this.",
-                             settings._combo("daily_limit_usd", self.LIMITS))))
+                             settings._combo("daily_spend_cap_usd", self.LIMITS))))
         v.addWidget(label("What OpenDive does costs extra: roughly 2 to 8 cents for a task with clicking, usually less than one for a "
                           "question. Instant commands like “open Spotify” cost nothing but the voice. All of this is "
                           "OpenDive's own estimate; OpenAI's bill counts.",
@@ -309,7 +367,7 @@ class Privacy(QWidget):
         super().__init__()
         from .settings_ui import button, card, label, row
 
-        self.store = store = settings.store
+        self.store = settings.store
         self.do = do
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -327,6 +385,8 @@ class Privacy(QWidget):
         self.memory = QVBoxLayout()
         self.memory.setSpacing(10)
         if do is not None:
+            v.addWidget(card(row("Recent requests", "The text box offers what you asked for lately. This list stays on your PC.",
+                                 button("Clear", lambda: do("history_clear")))))
             v.addWidget(label("What OpenDive remembers", "title"))
             v.addLayout(self.memory)
             self.set_notes([])

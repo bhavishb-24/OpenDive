@@ -272,27 +272,32 @@ def test_windows_is_economical_unless_told_otherwise(tmp_path):
     assert Config().cost_mode == "" and Config().live_video                                   # Linux is as before
 
 
-def test_the_limit_stops_and_refuses(tmp_path):
+def test_the_limit_stops_and_refuses(tmp_path, monkeypatch):
+    from opendive import palette, spend
     from opendive.platforms.windows import app as A
 
+    monkeypatch.setattr(palette, "history_path", lambda: tmp_path / "history.json")
     a = object.__new__(A.App)
     said, stopped = [], []
     a.dictation, a._waiting, a._cost_ticks, a.spend = None, {}, 0, Spend(tmp_path / "s.json")
+    costs = types.SimpleNamespace(usd=0.4)
+    cap = spend.SpendTracker(costs, 1.0, 0, path=tmp_path / "usage.json", on_state=a.spend_state)
     a.ui = types.SimpleNamespace(toast=said.append)
     a.link = types.SimpleNamespace(update=lambda **_k: None, say=lambda *_a: None)
-    a.backend = types.SimpleNamespace(cfg=Config(daily_limit_usd=1.0), costs=types.SimpleNamespace(usd=0.4), active=True, runner=None,
+    a.backend = types.SimpleNamespace(cfg=Config(), costs=costs, active=True, runner=None, spend=cap, _replay_task=None, _pending_skill=None,
+                                      recorder=types.SimpleNamespace(active=False), _on_spend_state=lambda st: a.ui.toast(cap.refusal()),
                                       engine=types.SimpleNamespace(busy=True), gate=types.SimpleNamespace(waiting=False),
                                       stop_or_end=lambda: stopped.append("task"), end_session=lambda: stopped.append("session"),
                                       submit_text=lambda t: stopped.append(t), toggle_session=lambda: stopped.append("toggle"))
     a.check_cost()
     a.submit("hello")
     assert not said and stopped == ["hello"]
-    a.backend.costs.usd = 1.2
-    a.check_cost()
-    assert stopped == ["hello", "task", "session"] and "limit" in said[0]
+    a.backend.costs.usd = 1.5                        # it counts what was added since the start
+    a.check_cost(), cap.tick()                       # the backend ticks it every few seconds
+    assert stopped == ["hello", "task"] and "Daily cap reached" in said[0]
     a.backend.active = False
     a.check_cost(), a.submit("more"), a.toggle()
-    assert stopped == ["hello", "task", "session"] and len(said) == 3
+    assert stopped == ["hello", "task"] and len(said) == 3
 
 
 def test_typed_follow_ups_know_what_was_said():

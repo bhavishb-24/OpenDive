@@ -11,15 +11,16 @@ import argparse
 import asyncio
 import logging
 import os
+import re
 import shutil
 import signal
 import sys
 import threading
 from pathlib import Path
 
-from . import __version__, bus
+from . import __version__, bus, host
 from .config import (SPEED_PROFILES, Config, action_prices, calibration_path, config_dir, config_path, grounding_mode,
-                     load_config, model_info, model_label, persist_settings, write_sample_config)
+                     has_key, load_config, model_info, model_label, persist_settings, picker_label, write_sample_config)
 
 log = logging.getLogger("opendive")
 
@@ -33,6 +34,11 @@ class Backend:
     _talk: list = []                             # requests and answers of the last minutes, for follow-ups
     provider = "openai"        # class defaults keep partially constructed Backends (tests, tools) consistent
     runner = None
+    recorder = None
+    _replay_task = None
+    _pending_skill = None
+    _rec_source = None
+    _last_teach = ("", 0.0)
     def __init__(self, cfg: Config, ui: bus.NullUi, text_only: bool = False, dry_run: bool = False):
         from .annotations import AnnotationLayer
         from .capture import ScreenCapture
@@ -50,13 +56,16 @@ class Backend:
         self.capture = ScreenCapture(plat.make_capture_backend(cfg.capture_backend, cfg.monitor, cfg.capture_fps),
                                      fps=cfg.capture_fps, damage=cfg.capture_damage, idle_fps=2,
                                      exclude=ui.exclusion_rects).start()
+        self.capture.sleep_when_idle = host.IS_MAC
         p = cfg.profile
         snapback = False
         if dry_run:
             ib = plat.make_input_backend("dry-run")
         else:
             try:
-                ib, snapback = plat.make_cursor_backend(cfg.cursor_mode, cfg.cursor_fallback_apps)
+                from .cursor import make_cursor_backend
+
+                ib, snapback = make_cursor_backend(cfg.cursor_mode, cfg.cursor_fallback_apps, cfg.wayland_input)
             except Exception as e:
                 log.warning("cursor backend failed (%s); using the shared pointer", e)
                 ib = plat.make_input_backend("auto")
@@ -72,7 +81,12 @@ class Backend:
         snapper = None
         if cfg.use_atspi:
             try:
-                snapper = plat.AccessibilitySnapper()
+                if host.IS_MAC or host.IS_WINDOWS:
+                    AccessibilitySnapper = plat.AccessibilitySnapper
+                else:
+                    from .atspi import AccessibilitySnapper
+
+                snapper = AccessibilitySnapper()
             except Exception:
                 snapper = None
         self.grounder = None
@@ -86,13 +100,16 @@ class Backend:
         except Exception as e:  # pragma: no cover - host dependent
             log.info("grounding unavailable: %s", e)
         self.client = self._make_client()
-        if self.provider == "gemini":
-            from .gemini import GeminiActionEngine
+        action_client = self.client
+        if self.fast_elements:
+            from .elements import BASE_URL, ElementEngine as engine_cls
 
-            engine_cls = GeminiActionEngine
+            action_client = self._openai_client(cfg.gemini_api_key, BASE_URL, max_retries=0)    # it does its own failover
+        elif self.provider == "gemini":
+            from .gemini import GeminiActionEngine as engine_cls
         else:
             from .engine import ActionEngine as engine_cls
-        self.engine = engine_cls(cfg, self.client, self.capture, self.inp, self.annotations, ui, self.gate,
+        self.engine = engine_cls(cfg, action_client, self.capture, self.inp, self.annotations, ui, self.gate,
                                  cal, snapper, self.costs, grounder=self.grounder)
         # v0.3: instant fast-path + early start / multi-intent queue
         self.runner = None
@@ -100,8 +117,13 @@ class Backend:
             from .fastpath import FastExecutor
             from .intents import IntentRunner
 
-            make_fast = getattr(plat, "make_fast_executor", FastExecutor)
-            fast = make_fast(self.inp, cfg.browser) if cfg.fast_path else None
+            if host.IS_MAC:
+                from .platforms.macos.apps import MacFastExecutor
+
+                fast = MacFastExecutor(self.inp, cfg.browser, snapper) if cfg.fast_path else None
+            else:
+                make_fast = getattr(plat, "make_fast_executor", FastExecutor)
+                fast = make_fast(self.inp, cfg.browser) if cfg.fast_path else None
             self.runner = IntentRunner(self.engine, fast, self.capture, ui)
         self._talk = []
         self.on_quit = None                      # GUI hook: "quit OpenDive", said or typed
@@ -109,18 +131,60 @@ class Backend:
         ui.set_model(self.model_status())
         self.session = None
         self.speaker = None
+        # v0.4: daily spend cap, teach mode
+        from .spend import SpendTracker
+        from .teach import Recorder, SkillStore
+
+        self.spend = SpendTracker(self.costs, cfg.daily_spend_cap_usd, cfg.daily_token_cap, on_state=self._on_spend_state)
+        self.snapper = snapper
+        self.skills = SkillStore()
+        ocr = None
+        if cfg.use_ocr:
+            try:
+                from .grounding import ocr_available
+                from .teach import ocr_text
+
+                ocr = ocr_text if ocr_available() else None
+            except Exception:
+                ocr = None
+        self.recorder = Recorder(self.capture, snapper, window_title=_active_window_title, ocr=ocr,
+                                 exclude=ui.exclusion_rects, screenshot_every=cfg.teach_screenshot_interval_s)
+        self.recorder.ignore_combos = {_combo(cfg.hotkey), _combo(cfg.text_hotkey), _combo(cfg.palette_hotkey)}
+        self._rec_source = None
+        self._pending_skill = None
+        self._replay_task = None
+        self._last_teach = ("", 0.0)
+        self.engine.spend_guard = _TaskGuard(self)
+        if self.runner is not None:
+            self.runner.intercept = self._intercept
+        self._cfg_mtime = _mtime(config_path())
 
     def active_model(self) -> str:
-        return self.cfg.gemini_action_model if self.provider == "gemini" else self.cfg.action_model
+        return getattr(self.cfg, self._model_key)
+
+    @property
+    def fast_elements(self) -> bool:
+        return self.provider == "gemini" and self.cfg.gemini_actions == "elements"
+
+    @property
+    def _model_key(self) -> str:
+        """Config key of the action model in use."""
+        return "gemini_elements_model" if self.fast_elements else \
+            "gemini_action_model" if self.provider == "gemini" else "action_model"
 
     def model_list(self) -> list:
-        return list(self.cfg.gemini_models if self.provider == "gemini" else self.cfg.models)
+        return list(self.cfg.gemini_elements_models if self.fast_elements else
+                    self.cfg.gemini_models if self.provider == "gemini" else self.cfg.models)
 
     def _make_client(self):
         if self.provider == "gemini":
-            from google import genai
+            from .gemini import make_client
 
-            return genai.Client(api_key=self.cfg.gemini_api_key)
+            return make_client(self.cfg.gemini_api_key)
+        return self._openai_client(self.cfg.api_key, self.cfg.base_url)
+
+    @staticmethod
+    def _openai_client(api_key: str, base_url: str, max_retries: int = 1):
         import httpx
         from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
@@ -128,7 +192,7 @@ class Backend:
         # a fresh TCP+TLS handshake, ~150-400 ms on this hardware)
         http = DefaultAsyncHttpxClient(limits=httpx.Limits(max_connections=20, max_keepalive_connections=8,
                                                            keepalive_expiry=300.0))
-        return AsyncOpenAI(api_key=self.cfg.api_key, base_url=self.cfg.base_url, max_retries=1, http_client=http)
+        return AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=max_retries, http_client=http)
 
     def _run_loop(self):
         asyncio.set_event_loop(self.loop)
@@ -137,7 +201,199 @@ class Backend:
 
     def start(self):
         self.thread.start()
+        self.call(self._housekeeping())
         return self
+
+    # -- v0.4 daily spend cap ---------------------------------------------------------------
+    async def _housekeeping(self):
+        """Every second: teach-mode screenshots; every 5 s: add the session's spend to today's total, pick up a
+        cap changed in the settings app."""
+        n = 0
+        while True:
+            await asyncio.sleep(1.0)
+            n += 1
+            if self.recorder.active:
+                await asyncio.to_thread(self.recorder.maybe_screenshot)
+            if n % 5:
+                continue
+            try:
+                m = _mtime(config_path())
+                if m != self._cfg_mtime:
+                    self._cfg_mtime = m
+                    fresh = load_config()
+                    if (fresh.daily_spend_cap_usd, fresh.daily_token_cap) != (self.cfg.daily_spend_cap_usd,
+                                                                               self.cfg.daily_token_cap):
+                        self.cfg.daily_spend_cap_usd, self.cfg.daily_token_cap = fresh.daily_spend_cap_usd, fresh.daily_token_cap
+                        self.spend.set_caps(fresh.daily_spend_cap_usd, fresh.daily_token_cap)
+                await asyncio.to_thread(self.spend.tick)
+            except Exception:
+                log.debug("spend tick failed", exc_info=True)
+
+    def _on_spend_state(self, st):
+        if st.state == "warn":
+            self.ui.toast(f"Heads-up: {st.text} - 80% of your daily cap.")
+        elif st.state == "over":
+            self.ui.toast(self.spend.refusal())
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is self.loop:
+                asyncio.ensure_future(self._spend_stop())
+            else:
+                self.call(self._spend_stop())
+
+    async def _spend_stop(self):
+        if self.session is not None:
+            self.session.stop_task()
+        if self._replay_task is not None and not self._replay_task.done():
+            self.inp.cancel_event.set()
+        await self._end_session()
+
+    # -- v0.4 teach mode ------------------------------------------------------------------------
+    def _intercept(self, text: str):
+        """IntentRunner hook: teach commands never reach the fast-path or the model."""
+        return self.teach_command(text, from_runner=True)
+
+    def teach_command(self, text: str, from_runner: bool = False):
+        import time as _t
+
+        from .teach import parse_teach_command
+
+        if self.recorder is None:
+            return None
+        t = (text or "").strip()
+        m = re.match(r"^\s*(?:call|name|save)\s+(?:it|this)\s+(?:as\s+)?(.+?)[.!?]*$", t, re.I)
+        if self._pending_skill is not None and m:
+            return self._save_skill(m.group(1).strip(" \"'"))
+        cmd = parse_teach_command(t, self.recorder.active, self.skills.find)
+        if cmd is None:
+            return None
+        last, at = self._last_teach
+        if (cmd.kind, cmd.name) == last and _t.monotonic() - at < 4.0:
+            return "" if from_runner else None     # the same words arrived twice (early start + transcript check)
+        self._last_teach = ((cmd.kind, cmd.name), _t.monotonic())
+        if cmd.kind == "start":
+            return self.start_teaching(cmd.name)
+        if cmd.kind == "cancel":
+            self._stop_source()
+            self.recorder.cancel()
+            self.ui.set_sticky_status(None)
+            return "Recording discarded."
+        if cmd.kind == "stop":
+            return self.stop_teaching(cmd.name)
+        if cmd.kind == "list":
+            names = self.skills.names()
+            return ("Saved skills: " + ", ".join(names)) if names else "No saved skills yet. Say “watch me” to teach one."
+        if cmd.kind == "delete":
+            return f"Deleted “{cmd.name}”." if self.skills.delete(cmd.name) else f"No skill called “{cmd.name}”."
+        if cmd.kind == "run":
+            coro = self._replay(cmd.name)
+            if from_runner:
+                return coro
+            self._replay_task = asyncio.run_coroutine_threadsafe(coro, self.loop)
+            return f"Running “{cmd.name}”…"
+        return None
+
+    def start_teaching(self, name: str = "") -> str:
+        if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+            return "Teach mode can't record on Wayland yet (no global input monitoring there). Log in to an X11 session to record; replaying works everywhere."
+        if self.engine.busy:
+            self.stop_or_end()
+        if host.IS_MAC:
+            from .platforms.macos.teach_source import MacRecordSource as Source
+        elif host.IS_WINDOWS:
+            from .platforms.windows.teach_source import WindowsRecordSource as Source
+        else:
+            from .teach import X11RecordSource as Source
+
+        if host.IS_MAC:
+            self.capture.sleep_when_idle = False       # each click is remembered with a picture of what was there
+            self.capture.set_active(True)
+        elif host.IS_WINDOWS:
+            self.capture.set_active(True)
+        self.recorder.start(name)
+        self._rec_source = Source(self.recorder, self.inp.injected_recently)
+        if not self._rec_source.start():
+            self._stop_source()
+            self.recorder.cancel()
+            return "Teach mode needs the Accessibility permission. Allow it in Settings." if host.IS_MAC else \
+                "I can't follow your mouse and keyboard right now. Restart OpenDive and try again." if host.IS_WINDOWS else \
+                "Teach mode needs python-xlib and the X RECORD extension."
+        self.ui.set_sticky_status(bus.RECORDING)
+        if host.IS_WINDOWS:
+            from .platforms.windows.hotkeys import pretty_accel
+
+            return f"Show me{f' “{name}”' if name else ''}. When you're finished, press {pretty_accel(self.cfg.text_hotkey)} and choose Done."
+        return "Recording - show me the task, then say “done, call it …”." if not name else \
+            f"Recording “{name}” - show me, then say “done”."
+
+    def stop_teaching(self, name: str = "") -> str:
+        note = self._stop_source()
+        skill = self.recorder.stop(name)
+        self.ui.set_sticky_status(None)
+        if note:
+            self.ui.toast(note)
+        if skill is None or not skill.steps:
+            return "Nothing was recorded."
+        if not (name or self.recorder.name):
+            self._pending_skill = skill
+            return f"Got {len(skill.steps)} steps. What should I call it? Say “call it …”."
+        return self._save_skill(skill.name, skill)
+
+    def _save_skill(self, name: str, skill=None) -> str:
+        skill = skill or self._pending_skill
+        self._pending_skill = None
+        if skill is None:
+            return ""
+        skill.name = name or skill.name
+        try:
+            self.skills.save(skill)
+        except OSError as e:
+            return f"Couldn't save the skill: {e}"
+        return f"Saved “{skill.name}” ({len(skill.steps)} steps). Say “do {skill.name}” any time."
+
+    def _stop_source(self) -> str:
+        """Returns what the user should know about the recording ("" = nothing)."""
+        note = ""
+        if self._rec_source is not None:
+            self._rec_source.stop()
+            note, self._rec_source = getattr(self._rec_source, "note", ""), None
+            if host.IS_WINDOWS and self.session is None:
+                self.capture.set_active(False)
+            if host.IS_MAC:
+                self.capture.set_active(False)
+                self.capture.sleep_when_idle = not self.live
+        return note
+
+    async def _replay(self, name: str):
+        from .teach import Replayer
+
+        skill = self.skills.load(name)
+        if skill is None:
+            return "failed", f"No skill called “{name}”."
+        if self.spend.blocked():
+            msg = self.spend.refusal()
+            self.ui.toast(msg)
+            return "refused", msg
+        self.ui.set_status(bus.WORKING)
+        self.ui.task_cursor(True)
+        self.capture.set_active(True)
+        if host.IS_WINDOWS:                       # one mouse for two: hide the user's pointer, wait while they move it
+            self.inp.task_begin()
+        try:
+            rp = Replayer(self.engine, self.inp, self.capture, self.snapper, self.grounder, self.ui)
+            status, summary = await rp.run(skill)
+            log.info("replay %s: %s via %s", name, status, [x["via"] for x in rp.log])
+        finally:
+            if host.IS_WINDOWS:
+                self.inp.task_end()
+            self.ui.task_cursor(False)
+            self.capture.set_active(False)
+            self.ui.set_status(self.engine.idle_status if host.IS_MAC else bus.LISTENING if self.session else bus.PAUSED)
+        if status != "cancelled":
+            self.ui.reply(summary, True)
+        return status, summary
 
     def call(self, coro):
         return asyncio.run_coroutine_threadsafe(coro, self.loop)
@@ -147,16 +403,32 @@ class Backend:
     def active(self) -> bool:
         return self.session is not None
 
+    @property
+    def live(self) -> bool:
+        """Is the microphone open?"""
+        from .live import TextSession
+
+        return self.session is not None and not isinstance(self.session, TextSession)
+
     def start_session(self):
         return self.call(self._start_session())
 
-    async def _start_session(self):
+    async def _start_session(self, typed: bool = False):
+        """typed: a session for typed requests only, which never opens the microphone or streams the screen."""
         if self.session is not None:
+            return
+        if self.spend.blocked():
+            self.ui.toast(self.spend.refusal())
+            self.ui.set_status(bus.READY if host.IS_MAC else bus.PAUSED)
             return
         from .live import LiveSession, TextSession, friendly_error
 
         self.engine.calibration = self._load_cal()
-        if self.text_only:
+        typed = typed or self.text_only
+        if host.IS_MAC:
+            self.engine.idle_status = bus.READY if typed else bus.LISTENING
+            self.capture.sleep_when_idle = typed
+        if typed:
             self.session = TextSession(self.engine, self.ui, runner=self.runner)
         else:
             from .media import Speaker
@@ -173,15 +445,25 @@ class Backend:
                 self.session = LiveSession(self.cfg, self.engine, self.capture, self.ui, sdk_client=self.client,
                                            speaker=self.speaker, runner=self.runner)
         self.session.on_command = self.handle_command
+        self.session.on_idle = self.end_session
         s = self.session
-        s.on_lost = lambda why: asyncio.ensure_future(self._session_lost(s, why))
+        s.on_lost = (lambda e: self.call(self._voice_lost(e))) if host.IS_MAC else \
+            (lambda why: asyncio.ensure_future(self._session_lost(s, why)))
         try:
             await self.session.connect()
         except Exception as e:
             log.exception("could not start session")
+            await self._drop_session()
+            if not typed and await self._backup_voice(e):
+                return
             self.ui.toast(friendly_error(e))
             self.ui.set_status(bus.PAUSED)
-            s, self.session = self.session, None
+            self.capture.sleep_when_idle = host.IS_MAC
+
+    async def _drop_session(self):
+        s, self.session = self.session, None
+        self.speaker = None
+        if s is not None:
             try:
                 await s.close()
             except Exception:
@@ -193,6 +475,37 @@ class Backend:
             await self._end_session()
             self.ui.toast(why)
 
+    async def _voice_lost(self, err):
+        """The live voice stopped in the middle of a session."""
+        if self.live:
+            await self._drop_session()
+            if not await self._backup_voice(err):
+                self.ui.toast(f"Disconnected: {str(err)[:80]}")
+                self.ui.set_status(bus.READY)
+                self.capture.sleep_when_idle = True
+
+    async def _backup_voice(self, err) -> bool:
+        """Listen with the Mac's own speech recognition when the AI's voice is out of requests. True: handled."""
+        if not host.IS_MAC:
+            return False
+        from .platforms.macos.voice import LocalVoiceSession, is_lost
+
+        if not is_lost(err):
+            return False
+        self.session = LocalVoiceSession(self.cfg, self.engine, self.capture, self.ui, runner=self.runner)
+        self.session.on_command, self.session.on_idle = self.handle_command, self.end_session
+        self.ui.toast("the ai's voice is out of reach, so your mac is listening instead. quick commands still work")
+        try:
+            await self.session.connect()
+            log.info("listening with the Mac's own speech recognition")
+        except Exception as e:
+            log.warning("backup voice: %s", e)
+            await self._drop_session()
+            self.ui.toast(str(e)[:120])
+            self.ui.set_status(bus.READY)
+            self.capture.sleep_when_idle = True
+        return True
+
     def end_session(self):
         return self.call(self._end_session())
 
@@ -200,17 +513,30 @@ class Backend:
         s, self.session = self.session, None
         if s is not None:
             await s.close()
-        self.ui.set_status(bus.PAUSED)
+        if host.IS_MAC:
+            self.capture.set_active(False)
+            self.capture.sleep_when_idle = True
+        self.ui.set_status(bus.READY if host.IS_MAC else bus.PAUSED)
 
     def toggle_session(self):
         if self.session is None:
             self.start_session()
+        elif not self.live and not self.text_only:       # typing so far: now open the microphone
+            async def switch():
+                await self._end_session()
+                await self._start_session()
+            self.call(switch())
         else:
             self.end_session()
 
     def stop_or_end(self):
         """Stop button / double Esc: stop the running task; if idle, end the session."""
         busy = self.engine.busy or (self.runner is not None and self.runner.busy)
+        rt = self._replay_task
+        if rt is not None and not rt.done():
+            self.inp.cancel_event.set()            # replay stops between (or inside) steps
+            self.engine.cancel()
+            return
         if self.session is not None and (busy or self.gate.waiting):
             if self.gate.waiting:
                 self.gate.answer(False)
@@ -247,7 +573,7 @@ class Backend:
             if self.session is None and self.quiet_typing:
                 return await self._submit_quiet(text)
             if self.session is None:
-                await self._start_session()
+                await self._start_session(typed=host.IS_MAC)
             if self.session is not None:
                 self.session.submit_text(text)
         return self.call(go())
@@ -291,13 +617,14 @@ class Backend:
             self.ui.toast(msg)
             return msg
         if self.provider == "gemini":
-            self.cfg.gemini_action_model = model
-            if model not in self.cfg.gemini_models:
-                self.cfg.gemini_models = list(self.cfg.gemini_models) + [model]
+            choices = self.model_list()
+            setattr(self.cfg, self._model_key, model)
+            if model not in choices:
+                setattr(self.cfg, "gemini_elements_models" if self.fast_elements else "gemini_models", choices + [model])
             self.engine.calibration = self._load_cal(model)
             if persist:
-                self._persist({"gemini_action_model": model})
-            msg = f"Switched to {model}"
+                self._persist({self._model_key: model})
+            msg = f"Switched to {model_label(model)}"
             self.ui.toast(msg)
             self.ui.set_model(self.model_status())
             if self.on_settings_changed:
@@ -338,7 +665,10 @@ class Backend:
             reply = self.extra_command(text)
             if reply:
                 return reply
-        cmd = parse_command(text, self.model_list(), include_known=self.provider != "gemini")
+        tc = self.teach_command(text)
+        if tc is not None:
+            return tc or None
+        cmd = parse_command(text, self.model_list(), include_known=self.provider == "openai")
         if cmd is not None and cmd.kind == "quit" and self.on_quit is not None:
             self.loop.call_later(1.2, self.on_quit)
             return "Closing OpenDive. Bye!"
@@ -348,6 +678,8 @@ class Backend:
             return self.set_model(cmd.value)
         if cmd.kind == "speed":
             return self.set_speed(cmd.value)
+        if cmd.kind == "faster":
+            return self.set_model(Config().gemini_elements_model) if self.fast_elements else self.set_speed("fastest")
         return None
 
     def _load_cal(self, model: str | None = None):
@@ -393,6 +725,7 @@ class Backend:
         return cal
 
     def shutdown(self):
+        self._stop_source()
         try:
             self.call(self._end_session()).result(timeout=20)
         except Exception:
@@ -407,6 +740,72 @@ class Backend:
             except Exception:
                 pass
         self.loop.call_soon_threadsafe(self.loop.stop)
+
+
+class _TaskGuard:
+    """engine.spend_guard: refuses model tasks while recording a demonstration or over the daily cap."""
+
+    def __init__(self, backend: "Backend"):
+        self.b = backend
+
+    def blocked(self) -> bool:
+        return self.b.recorder.active or self.b.spend.blocked()
+
+    def refusal(self) -> str:
+        if self.b.recorder.active:
+            return "Recording your demonstration - say “done, call it …” when you're finished."
+        return self.b.spend.refusal()
+
+
+def _mtime(p: Path) -> float:
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _combo(accel: str) -> str:
+    """'<Super><Shift>space' -> 'super+space' (the recorder's key names; Shift is folded into the keysym)."""
+    try:
+        from .hotkeys import parse_accel
+
+        mods, key = parse_accel(accel)
+    except Exception:
+        return ""
+    names = {"Control": "ctrl", "Ctrl": "ctrl", "Alt": "alt", "Super": "super", "Meta": "super", "Mod4": "super"}
+    return "+".join([names[m] for m in mods if m in names] + [key]).lower()
+
+
+def _active_window_title() -> str:
+    if host.IS_MAC:
+        from .platforms.macos.apps import frontmost_name
+
+        return frontmost_name()[:60]
+    if host.IS_WINDOWS:
+        from .platforms.windows.teach_source import front_title
+
+        return front_title()
+    if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        return ""
+    try:
+        from Xlib import X, display
+
+        d = display.Display()
+        try:
+            root = d.screen().root
+            prop = root.get_full_property(d.intern_atom("_NET_ACTIVE_WINDOW"), X.AnyPropertyType)
+            if not prop or not prop.value[0]:
+                return ""
+            w = d.create_resource_object("window", int(prop.value[0]))
+            cls = w.get_wm_class()
+            name = w.get_full_property(d.intern_atom("_NET_WM_NAME"), d.intern_atom("UTF8_STRING"))
+            title = name.value.decode("utf-8", "replace") if name and isinstance(name.value, bytes) else ""
+            app = cls[1] if cls else ""
+            return (app or title)[:60]
+        finally:
+            d.close()
+    except Exception:
+        return ""
 
 
 def _cal_path_for(model: str) -> Path:
@@ -478,10 +877,39 @@ def run_gui(cfg: Config, text_only: bool, dry_run: bool, calibrate_only: bool = 
         fut.add_done_callback(done)
 
     holder["cal"] = do_calibrate
-    hk = HotkeyManager(
-        {cfg.hotkey: backend.toggle_session, cfg.text_hotkey: ui.open_text_input},
-        on_double_esc=backend.stop_or_end, injected_recently=backend.inp.injected_recently)
-    hk.start()
+    # v0.4 command palette (focus is taken only while open and handed back on close)
+    from .palette import CommandPalette
+
+    palette = CommandPalette(on_submit=backend.submit_text, skills=backend.skills.names)
+    ui.palette_opener = palette.toggle
+    backend.recorder.paused = lambda: palette.is_open or overlay._text_win is not None
+    bindings = {cfg.hotkey: backend.toggle_session, cfg.text_hotkey: ui.open_text_input}
+    if cfg.palette_hotkey and cfg.palette_hotkey not in bindings:
+        bindings[cfg.palette_hotkey] = ui.open_palette
+    from .platforms.linux.wayland import is_wayland
+
+    hk = None
+    if is_wayland():
+        # v0.4: XGrabKey/RECORD can't see native Wayland keys -> GlobalShortcuts portal, else `opendive ctl ...`
+        try:
+            from .platforms.linux.portal import PortalHotkeys
+            from .platforms.linux.wayland import portal_versions
+
+            if portal_versions().get("GlobalShortcuts", 0):
+                hk = PortalHotkeys(bindings)
+                threading.Thread(target=hk.start, name="opendive-shortcuts", daemon=True).start()
+        except Exception as e:
+            log.info("GlobalShortcuts portal unavailable (%s); bind `opendive ctl toggle|palette` in your desktop", e)
+    else:
+        hk = HotkeyManager(
+            bindings,
+            on_double_esc=backend.stop_or_end, injected_recently=backend.inp.injected_recently)
+        hk.start()
+    from .ctl import CtlServer
+
+    ctl = CtlServer({"toggle": backend.toggle_session, "palette": palette.toggle, "text": overlay.open_text_input,
+                     "stop": backend.stop_or_end}, dispatch=lambda fn: GLib.idle_add(lambda: (fn(), False)[1]))
+    ctl.start()
     _make_tray(backend, ui, do_calibrate)
 
     if calibrate_only:
@@ -498,7 +926,9 @@ def run_gui(cfg: Config, text_only: bool, dry_run: bool, calibrate_only: bool = 
     signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
     GLib.timeout_add(250, lambda: True)   # let Python see SIGINT
     Gtk.main()
-    hk.stop()
+    if hk is not None:
+        hk.stop()
+    ctl.stop()
     backend.shutdown()
     return 0
 
@@ -527,9 +957,7 @@ def build_menu(backend: Backend, ui, do_calibrate, compact: bool = False):
     header("Action model" + ("  (Gemini)" if getattr(backend, "provider", "openai") == "gemini" else ""))
     group = None
     for m in backend.model_list():
-        info = model_info(m)
-        label = f"{info.label}  ({m})" if info else m
-        r = Gtk.RadioMenuItem.new_with_label_from_widget(group, label)
+        r = Gtk.RadioMenuItem.new_with_label_from_widget(group, picker_label(m))
         group = r
         r.set_active(m == backend.active_model())
         r.connect("toggled", lambda w, m=m: w.get_active() and m != backend.active_model() and backend.set_model(m))
@@ -549,6 +977,12 @@ def build_menu(backend: Backend, ui, do_calibrate, compact: bool = False):
     if not compact:
         item("Start / stop listening  (Super+Shift+Space)", backend.toggle_session)
     item("Type a request…  (Super+Shift+T)", ui.open_text_input)
+    item(f"Command palette…  ({_accel_label(backend.cfg.palette_hotkey)})",
+         getattr(ui, "open_palette", lambda: None))
+    rec = getattr(backend, "recorder", None)
+    if rec is not None:
+        item("Stop teaching and save" if rec.active else "Teach a skill  (\"watch me\")",
+             lambda: ui.toast((backend.stop_teaching() if backend.recorder.active else backend.start_teaching()) or ""))
     item(f"Calibrate clicks for {model_label(backend.active_model())}", do_calibrate)
     item("Settings…", open_settings_window)
     if not compact:
@@ -562,6 +996,17 @@ def build_menu(backend: Backend, ui, do_calibrate, compact: bool = False):
                 r.set_active(True)
     menu._opendive_sync = sync
     return menu
+
+
+def _accel_label(accel: str) -> str:
+    """'<Super>space' -> 'Super+Space'."""
+    try:
+        from .hotkeys import parse_accel
+
+        mods, key = parse_accel(accel or "")
+        return "+".join([*mods, key.capitalize() if len(key) > 1 else key.upper()])
+    except Exception:
+        return accel or "no hotkey"
 
 
 def open_settings_window():
@@ -672,6 +1117,10 @@ def run_console(cfg: Config, text_only: bool, dry_run: bool) -> int:
 # --------------------------------------------------------------------------- doctor
 
 def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
+    if host.IS_MAC:
+        from .platforms.macos.doctor import run
+
+        return run(cfg)
     from .platforms import current
 
     ok = True
@@ -690,7 +1139,7 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
     if platform_part is not None:
         platform_part(cfg, check, info)
     else:
-        _doctor_linux_desktop(check, info, fix)
+        _doctor_linux_desktop(cfg, check, info, fix)
     if cfg.provider == "gemini":
         check("Gemini API key configured", bool(cfg.gemini_api_key), "export GEMINI_API_KEY=... or `opendive settings`")
     else:
@@ -747,9 +1196,9 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
         pass
     if cfg.provider == "gemini" and cfg.gemini_api_key:
         try:
-            from google import genai
+            from .gemini import make_client
 
-            gc = genai.Client(api_key=cfg.gemini_api_key)
+            gc = make_client(cfg.gemini_api_key)
             for m in dict.fromkeys([cfg.gemini_live_model, cfg.gemini_action_model]):
                 try:
                     gc.models.get(model=m)
@@ -795,11 +1244,21 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
     return 0 if ok else 1
 
 
-def _doctor_linux_desktop(check, info, fix: bool) -> None:
-    check("DISPLAY set", bool(os.environ.get("DISPLAY")), "run inside an X11 desktop session")
+def _doctor_linux_desktop(cfg: Config, check, info, fix: bool) -> None:
+    from .platforms.linux.wayland import doctor_lines, is_wayland
+
     st = os.environ.get("XDG_SESSION_TYPE", "")
-    check(f"X11 session (XDG_SESSION_TYPE={st or '?'})", st in ("x11", ""),
-          "log out and pick an Xorg session at the login screen (Xubuntu/XFCE is X11 by default)")
+    if is_wayland():
+        print("  -- Wayland")
+        for label, good, hint in doctor_lines(cfg):
+            if good is None:
+                info(label, hint) if hint else print(f"  [..] {label}")
+            else:
+                check(label, good, hint)
+        print("  -- general")
+    else:
+        check("DISPLAY set", bool(os.environ.get("DISPLAY")), "run inside a desktop session")
+        info("session", f"X11 (XDG_SESSION_TYPE={st or '?'})")
     # ---- desktop / window manager / compositor
     from .desktop import compositor_advice, detect, enable_xfwm4_compositing
 
@@ -923,10 +1382,10 @@ def main(argv: list[str] | None = None) -> int:
 
     plat = current()
     getattr(plat, "prepare_process", lambda: None)()
-    ap = argparse.ArgumentParser(prog="opendive", description="OpenDive - voice/text computer use for Windows and Ubuntu X11")
+    ap = argparse.ArgumentParser(prog="opendive", description="OpenDive - voice/text computer use for Windows, Ubuntu and macOS")
     ap.add_argument("command", nargs="?", default="run",
                     choices=["run", "calibrate", "doctor", "icon", "init-config", "version", "preview", "settings",
-                             "migrate-config", "cleanup"])
+                             "migrate-config", "cleanup", "ctl"])
     ap.add_argument("target", nargs="?", help="output dir for `icon` / `preview`")
     ap.add_argument("--text", action="store_true", help="text-only mode (no microphone, no GPT-Live)")
     ap.add_argument("--console", action="store_true", help="no overlay; read requests from stdin (implies --text)")
@@ -938,6 +1397,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cpu", action="store_true", help="doctor: measure CPU use over 10 s")
     ap.add_argument("--onboarding", action="store_true", help="settings: start with the first-run setup")
     ap.add_argument("--background", action="store_true", help="Windows: start quietly in the tray, listen on the shortcut")
+    ap.add_argument("--ask", default="", metavar="REQUEST", help="run this request right after starting (macOS app)")
     ap.add_argument("--debug", action="store_true")
     args = ap.parse_args(argv)
 
@@ -976,13 +1436,28 @@ def main(argv: list[str] | None = None) -> int:
         from .config import migrate_config
 
         added = migrate_config()
-        print("added: " + (", ".join(added) if added else "nothing (config already has the v0.3 keys)"))
+        print("added: " + (", ".join(added) if added else "nothing (config already has the current keys)"))
+        return 0
+    if args.command == "ctl":
+        from .ctl import COMMANDS, send
+
+        cmd = args.target or "toggle"
+        if cmd not in COMMANDS:
+            print(f"usage: opendive ctl {{{'|'.join(COMMANDS)}}}", file=sys.stderr)
+            return 2
+        if not send(cmd):
+            print("OpenDive is not running", file=sys.stderr)
+            return 1
         return 0
     if args.command == "cleanup":
         from .cursor import remove_stale_masters
 
         print(f"removed {remove_stale_masters()} stale OpenDive cursor(s)")
         return 0
+    if args.command == "settings" and host.IS_MAC:
+        from .platforms.macos.app import run_gui as run_mac
+
+        return run_mac(cfg, setup_only=True, replay=args.onboarding)
     if args.command == "settings":
         run_settings = getattr(plat, "run_settings", None)
         if run_settings is None:
@@ -994,26 +1469,38 @@ def main(argv: list[str] | None = None) -> int:
         out = Path(args.target or "assets/previews")
         for p in render_previews(out):
             print(p)
+        from .preview import render_v04_previews
+
+        for p in render_v04_previews(out):
+            print(p)
         if os.environ.get("DISPLAY"):
             try:
                 from .settings_app import render_settings_previews
 
                 for p in render_settings_previews(out):
                     print(p)
+                from .palette import render_palette_preview
+
+                print(render_palette_preview(out / "command-palette.png", ["open youtube and search lofi",
+                                             "switch to luna", "summarize this page"], ["morning routine"]))
             except Exception as e:
                 print(f"(settings previews skipped: {e})", file=sys.stderr)
         return 0
     if gui is not None and not args.console:
         return _run_platform_gui(plat, gui, cfg, args)
-    missing_key = (cfg.provider == "gemini" and not cfg.gemini_api_key) or (cfg.provider == "openai" and not cfg.api_key)
-    if missing_key and os.environ.get("DISPLAY") and not args.console:
+    if host.IS_MAC and not args.console:                 # shows its own setup window when something is missing
+        from .platforms.macos.app import run_gui as run_mac
+
+        return run_mac(cfg, args.text, args.dry_run, args.ask, calibrate=args.command == "calibrate")
+    missing_key = not has_key(cfg)
+    if missing_key and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and not args.console:
         try:                                     # first run without a key: open the setup window instead of failing
             from .settings_app import run_settings
 
             print("No API key yet: opening OpenDive setup…", file=sys.stderr)
             run_settings(onboarding=True)
             cfg = load_config()
-            missing_key = (cfg.provider == "gemini" and not cfg.gemini_api_key) or (cfg.provider == "openai" and not cfg.api_key)
+            missing_key = not has_key(cfg)
         except Exception as e:
             log.debug("settings app unavailable: %s", e)
     if cfg.provider == "gemini" and not cfg.gemini_api_key:
@@ -1024,9 +1511,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No OpenAI API key. export OPENAI_API_KEY=sk-..., run `opendive settings`, or edit {config_path()}",
               file=sys.stderr)
         return 2
-    if gui is None and not os.environ.get("DISPLAY"):
-        print("DISPLAY is not set: OpenDive needs an X11 desktop session.", file=sys.stderr)
+    if gui is None and not host.IS_MAC and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        print("No desktop session found (DISPLAY / WAYLAND_DISPLAY unset).", file=sys.stderr)
         return 2
+    from .platforms.linux.wayland import wants_xwayland_overlay
+
+    if wants_xwayland_overlay(pref=cfg.wayland_overlay) and os.environ.get("DISPLAY"):
+        # v0.4: GNOME Wayland has no layer-shell: the overlay windows run under XWayland (capture, input and
+        # hotkeys still go through the portals, chosen by XDG_SESSION_TYPE)
+        os.environ["GDK_BACKEND"] = "x11"
     if args.console:
         return run_console(cfg, True, args.dry_run)
     try:

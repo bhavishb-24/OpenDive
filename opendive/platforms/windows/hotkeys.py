@@ -25,6 +25,13 @@ _PRETTY = {"Control": "Ctrl", "Primary": "Ctrl", "Super": "Win", "Meta": "Win", 
 FALLBACKS = ("<Control><Alt><Shift>{key}", "<Super><Alt>{key}", "<Control><Super>{key}")
 VK_ESCAPE = 0x1B
 
+# for teach mode (teach_source.py): Windows gives a program its raw keyboard input in one place only, which is here
+raw_keyboard = False
+key_listeners: list[Callable[[int, int, bool, bool, bool], None]] = []      # (vk, scan code, extended, down, from a device)
+event_ms = 0                                  # when the input being handled happened (GetTickCount)
+_HELD = {"ctrl": w.MOD_CONTROL, "alt": w.MOD_ALT, "shift": w.MOD_SHIFT, "super": w.MOD_WIN}
+own: set[tuple[frozenset, int]] = set()                                      # OpenDive's shortcuts: (modifiers, vk)
+
 
 def pretty_accel(accel: str) -> str:
     """'<Control><Shift>space' -> 'Ctrl+Shift+Space'."""
@@ -95,6 +102,7 @@ class HotkeyManager:
     # -- hotkey thread
     def _register(self) -> dict[int, Callable[[], None]]:
         table: dict[int, Callable[[], None]] = {}
+        own.clear()
         for i, (accel, cb) in enumerate(self.bindings.items(), 1):
             if not accel:
                 continue
@@ -106,6 +114,7 @@ class HotkeyManager:
                         continue
                     if w.user32.RegisterHotKey(self._hwnd, i, mods | w.MOD_NOREPEAT, vk):
                         table[i] = cb
+                        own.add((frozenset(n for n, f in _HELD.items() if mods & f), vk))
                         self.active[accel] = acc
                         if j:
                             self.on_problem(f"{pretty_accel(accel)} is used by another app: "
@@ -123,6 +132,8 @@ class HotkeyManager:
             log.warning("raw input unavailable (error %s): double-Esc is off, use the stop button or the shortcut",
                         ctypes.get_last_error())
             return False
+        global raw_keyboard
+        raw_keyboard = True
         return True
 
     def _on_raw(self, handle: int) -> None:
@@ -130,10 +141,13 @@ class HotkeyManager:
         size = w.wt.UINT(ctypes.sizeof(ri))
         got = w.user32.GetRawInputData(handle, w.RID_INPUT, ctypes.byref(ri), ctypes.byref(size),
                                        ctypes.sizeof(w.RAWINPUTHEADER))
-        if got in (0, 0xFFFFFFFF) or ri.header.dwType != w.RIM_TYPEKEYBOARD or ri.keyboard.VKey != VK_ESCAPE:
+        if got in (0, 0xFFFFFFFF) or ri.header.dwType != w.RIM_TYPEKEYBOARD:
             return
-        down = not (ri.keyboard.Flags & w.RI_KEY_BREAK)
-        if self._esc.event(down, bool(ri.header.hDevice), time.monotonic()):
+        k = ri.keyboard
+        down = not (k.Flags & w.RI_KEY_BREAK)
+        for cb in list(key_listeners):
+            self._fire(lambda: cb(k.VKey, k.MakeCode, bool(k.Flags & 2), down, bool(ri.header.hDevice)))
+        if k.VKey == VK_ESCAPE and self._esc.event(down, bool(ri.header.hDevice), time.monotonic()):
             self._fire(self.on_double_esc)
 
     @staticmethod
@@ -156,6 +170,8 @@ class HotkeyManager:
             if msg.message == w.WM_HOTKEY and msg.wParam in table:
                 self._fire(table[msg.wParam])
             elif msg.message == w.WM_INPUT:
+                global event_ms
+                event_ms = msg.time
                 self._on_raw(msg.lParam)
             w.user32.DispatchMessageW(ctypes.byref(msg))        # WM_INPUT needs DefWindowProc for clean-up
         for i in table:

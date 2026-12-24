@@ -17,7 +17,7 @@ from .config import KNOWN_MODELS
 
 @dataclass
 class Command:
-    kind: str        # "model" | "speed" | "quit"
+    kind: str        # "model" | "speed" | "faster" (the quick model) | "quit"
     value: str
 
 
@@ -61,6 +61,8 @@ _SPEED_FAST = re.compile(_LEAD + r"(?:(?:switch|change|set|go)(?: (?:to|speed to
 _SPEED_DEFAULT = re.compile(_LEAD + r"(?:(?:switch|change|set|go)(?: back)?(?: (?:to|speed to))? )?(?:the )?(?:default|normal|accurate|precise|standard)(?: mode| speed)(?: please)?$"
                             r"|" + _LEAD + r"speed(?: mode)? (?:to )?(?:default|normal)$")
 
+_FASTER = re.compile(_LEAD + r"(?:use|switch(?: over)? to|change to|go with|pick) (?:the |a )?(?:faster|quicker|fastest|quick|fast) (?:model|one|ai)(?: please)?")
+
 
 def parse_command(text: str, models: list[str] | None = None, include_known: bool = True) -> Command | None:
     t = _norm(text)
@@ -73,6 +75,8 @@ def parse_command(text: str, models: list[str] | None = None, include_known: boo
         return Command("speed", "fastest")
     if _SPEED_DEFAULT.fullmatch(t):
         return Command("speed", "default")
+    if _FASTER.fullmatch(t):
+        return Command("faster", "")
     m = _MODEL_RX.fullmatch(t)
     if m:
         name = (m.group("m") or m.group("m2") or "").strip()

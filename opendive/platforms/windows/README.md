@@ -11,13 +11,14 @@ Settings → Help → Run check.
 | `inputs.py` | `SendInput`: exact physical pixels on all monitors, Unicode typing. |
 | `pointer.py`, `cursor_helper.py` | Sharing the one mouse pointer: hidden while OpenDive works, back afterwards, and the user can take it any time. The helper is a tiny process that shows the pointer again even if OpenDive is killed. |
 | `hotkeys.py` | `RegisterHotKey` and, for Esc Esc, Raw Input (no keyboard hook). |
-| `overlay.py`, `entry.py` | One small layered window per sprite, never focused, click-through except for its buttons; the text box. |
+| `overlay.py`, `entry.py` | One small layered window per sprite, never focused, click-through except for its buttons; the text box with recent requests and learned tasks. |
 | `accessibility.py` | Exact button positions from UI Automation. |
 | `launcher.py` | Instant commands, volume, `open_target`. Starts only installed apps and web links. |
 | `video.py` | Software H.264 by default; `video_encoder = "hardware"` tries NVENC, Quick Sync, AMF and Media Foundation. |
 | `tray.py`, `app.py` | Icon and menu next to the clock; start-up, settings reload, monitor changes, `doctor`. |
 | `settings_ui.py`, `home.py` | The window: Home, settings and first-run setup (PySide6), in its own process. |
-| `pages.py` | The Apps, Routines, Cost and Privacy pages. |
+| `teach_source.py` | "Watch me": clicks and keys from Raw Input, without passwords, private apps and OpenDive's own windows. |
+| `pages.py` | The Apps, Routines, Watch me, Cost and Privacy pages. |
 | `connections.py` | Connected apps: MCP over HTTPS, OAuth sign-in in the browser, keys encrypted with DPAPI. |
 | `planner.py` | Routines and reminders (`planner.json`). |
 | `files.py` | Finds files (Windows Search, else the usual folders) and opens documents, never programs. |
@@ -26,7 +27,7 @@ Settings → Help → Run check.
 | `theme.py` | Dark colours of the window. |
 | `speech.py` | The microphone in voice mode, volume, and hints about languages and names. |
 | `dictation.py` | "Lowest cost": records one request until you pause and has it transcribed. |
-| `spend.py` | Estimated cost per day (`spending.json`) and the daily limit. |
+| `spend.py` | Estimated cost per day and month (`spending.json`). The daily limit is `opendive/spend.py`. |
 | `privacy.py` | Blacks out private windows in every picture. |
 | `toolbox.py` | Offers all of the above to the action model. |
 | `link.py` | Connection between the app and its window: JSON over a named pipe with a random key. |
@@ -48,6 +49,8 @@ decrypt them.
   pages, not addresses in your own network. PowerShell commands run as you, after a click on Yes; a spoken yes does not count.
 * If your microphone sounds worse with the filters of Windows, switch off "Reduce noise and echo" under Voice.
 * `process.VERSION` goes up with every download: a newer copy ends an older one that is still running.
+* "Watch me" keeps clicks, typing and small pictures in `%APPDATA%\opendive\skills`, on this PC only. Typing is kept only when
+  Windows says that the field is not a password field. A password typed into a terminal or a game cannot be recognised.
 * Private windows are matched by program name or by words in the window title. Where another window lies over a private one,
   a little more than necessary is black. Taskbar and Alt+Tab previews are not covered.
 * Text recognition is optional: `winget install UB-Mannheim.TesseractOCR` helps the Luna and Gemini models.

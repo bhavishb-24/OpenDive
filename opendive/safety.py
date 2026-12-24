@@ -1,18 +1,22 @@
 """Control: stop words and the (rarely used) yes/no gate.
 
-Per the project owner's choice, OpenDive does NOT pause before sending, paying or deleting.
+Per the project owner's choice, OpenDive does NOT pause before paying or deleting, nor before sending on Linux.
+On a Mac it shows a text or email and waits for a yes (Risk "send"): only a plain yes counts, "yes but ..." does not.
 The user's controls are the Stop button, Esc twice, the start/stop hotkey and spoken "stop"/"cancel".
-The only remaining gate is OpenAI's own `pending_safety_checks` on a computer_call (the API's
+The only other gate is OpenAI's own `pending_safety_checks` on a computer_call (the API's
 prompt-injection guard); `api_safety_checks = "acknowledge"` in config.toml turns that off too.
 """
 from __future__ import annotations
 
 import asyncio
 import re
+import time
 from dataclasses import dataclass
 
 _YES = re.compile(r"\b(yes|yeah|yep|yup|sure|confirm(ed)?|go ahead|do it|send it|approved?|ok(ay)?|proceed|affirmative)\b", re.I)
 _NO = re.compile(r"\b(no|nope|don'?t|do not|cancel|stop|wait|hold on|deny|denied|abort|never ?mind)\b", re.I)
+_PLAIN_YES = re.compile(r"(?:(?:yes|yeah|yep|yup|sure|ok|okay|please|go ahead|do it|send it|send|confirm|perfect|looks good|now|to (?:him|her|them))"
+                        r"[\s,.!]*)+", re.I)
 _STOP = re.compile(r"\b(stop|cancel|abort|halt|never ?mind|that'?s enough|quit it)\b", re.I)
 
 def parse_confirmation(text: str) -> bool | None:
@@ -25,6 +29,14 @@ def parse_confirmation(text: str) -> bool | None:
     if _YES.search(t):
         return True
     return None
+
+
+def parse_send_ok(text: str) -> bool | None:
+    """Stricter than parse_confirmation: 'yes but say i'm late' and 'send it to dad' are not a yes to what is shown."""
+    t = (text or "").strip()
+    if _NO.search(t):
+        return False
+    return True if _PLAIN_YES.fullmatch(t) else None
 
 
 def is_stop_command(text: str) -> bool:
@@ -45,6 +57,7 @@ class ConfirmationGate:
         self._loop = loop
         self._fut: asyncio.Future | None = None
         self.pending: Risk | None = None
+        self.answered_at = 0.0  # monotonic time of the last answer
         self.epoch = 0          # increments per question, so callers can reset their answer buffers
 
     def bind(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -65,6 +78,7 @@ class ConfirmationGate:
         except asyncio.TimeoutError:
             return False
         finally:
+            self.answered_at = time.monotonic()
             self.pending = None
             self._fut = None
 
@@ -92,7 +106,8 @@ class ConfirmationGate:
         """Feed user speech/typing. Returns True if it answered the pending question."""
         if not self.waiting:
             return False
-        verdict = parse_confirmation(text)
+        send = self.pending is not None and self.pending.category == "send"
+        verdict = parse_send_ok(text) if send else parse_confirmation(text)
         if verdict is None:
             return False
         return self.answer(verdict)

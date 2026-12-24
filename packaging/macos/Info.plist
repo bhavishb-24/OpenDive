@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>OpenDive</string>
+	<key>CFBundleDisplayName</key><string>OpenDive</string>
+	<key>CFBundleIdentifier</key><string>org.opendive.OpenDive</string>
+	<key>CFBundleExecutable</key><string>OpenDive</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSMinimumSystemVersion</key><string>14.0</string>
+	<key>LSUIElement</key><true/>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSMicrophoneUsageDescription</key><string>OpenDive listens to your request while you are talking to it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key><string>When your AI's voice is out of free requests, this Mac turns your words into text itself. The sound stays on this Mac.</string>
+	<key>NSRemindersFullAccessUsageDescription</key><string>OpenDive adds the reminders you ask for.</string>
+	<key>NSContactsUsageDescription</key><string>OpenDive looks up who you mean when you ask it to text or email someone.</string>
+	<key>NSAppleEventsUsageDescription</key><string>OpenDive sends a message through Messages after you say yes to it.</string>
+	<key>NSHumanReadableCopyright</key><string>GPL-3.0. Copyright (C) 2026 Bhavish Ballani and OpenDive contributors.</string>
+</dict>
+</plist>

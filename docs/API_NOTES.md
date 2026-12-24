@@ -136,3 +136,33 @@ Sources: developers.openai.com guides `live`, `voice-webrtc?api=live`, `live-del
   periodic verification grab notices and gating switches itself off.
 - VAAPI: `ffmpeg -vaapi_device /dev/dri/renderD128 ... -c:v h264_vaapi -bf 0 -aud 1 [-async_depth 1]`; not testable
   here (no GPU) - covered by a fake-ffmpeg test and an automatic fallback to x264 ultrafast.
+
+## Gemini on macOS / element engine (checked live, Dec 23 2026)
+
+- google-genai 3.12 builds the Live URL with API `v1` by default and gets HTTP 404; `v1beta` and `v1alpha` connect. Live
+  models do not appear in `models.list()`.
+- `session.receive()` ends after every completed turn. That is not a disconnect: call it again.
+- Live video input is individual images, at most 1 per second. Audio is a continuous 16 kHz stream.
+- The OpenAI-compatible endpoint (`/v1beta/openai/`) accepts images, tools, `tool_choice = "required"` and
+  `reasoning_effort`. On generated test screens with numbered elements, `gemini-3.5-flash-lite` and
+  `gemini-3.1-flash-lite` clicked the right target 10 out of 10 times; most answers took 1-3 s, some stalled for 12 s or
+  more, hence the 8 s limit and the fallback list.
+- Computer Use on the same day: `gemini-4-hydrogen` 4-8 s per action, `gemini-helium` 5 s, a timeout or HTTP 503.
+
+## v0.4 additions (Dec 23 2026)
+
+### `update_plan` (our function tool, not an OpenAI/Gemini built-in)
+- Strict function tool `{steps: [{label, status: pending|active|done|failed}]}` appended last to the tool list so
+  earlier cached prefixes stay byte-identical; the instructions gain a short "Live plan" section only when
+  `live_plan = true`. Assumed: models call it unprompted for 3+ step tasks as instructed. If a model never calls it,
+  nothing breaks (no plan is shown).
+
+### xdg-desktop-portal (Wayland)
+- Followed the portal docs (flatpak.github.io/xdg-desktop-portal): Request/Response pattern with predicted request
+  paths; `ScreenCast` v4+ `persist_mode`/`restore_token`; `RemoteDesktop` v2 `SelectDevices` persistence (when input
+  is shared, persistence goes on SelectDevices, not SelectSources); `NotifyPointerMotionAbsolute(o a{sv} u d d)`,
+  `NotifyPointerButton(o a{sv} i u)` with evdev codes, `NotifyPointerAxisDiscrete(o a{sv} u i)`,
+  `NotifyKeyboardKeysym(o a{sv} i u)`; `OpenPipeWireRemote` returns an fd (Gio unix fd list); `GlobalShortcuts`
+  `CreateSession` / `BindShortcuts(o a(sa{sv}) s a{sv})` / `Activated(o s t a{sv})`.
+- Assumed / untested on real hardware: stream coordinates equal screen pixels (no fractional scaling); a single
+  monitor stream (`multiple = false`); GStreamer `pipewiresrc fd=… path=<node>` caps negotiation to BGRx.

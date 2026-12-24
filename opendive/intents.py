@@ -13,13 +13,16 @@ replaces it.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-from .fastpath import FastAction, normalize
+from . import host
+from .fastpath import _LEAD as _POLITE
+from .fastpath import FastAction, NeedsModel, normalize, tidy
 from .fastpath import parse_here as parse_fast
 
 log = logging.getLogger("opendive.intents")
@@ -30,8 +33,8 @@ VERBS = {
     "set", "mute", "unmute", "maximize", "minimize", "create", "make", "add", "move", "drag", "download", "upload",
     "read", "check", "look", "put", "take", "bring", "navigate", "visit", "enter", "fill", "sign", "log", "pause",
     "resume", "refresh", "reload", "zoom", "new", "compose", "email", "book", "buy", "order", "watch", "listen",
-    "google", "rename", "empty", "install", "run", "volume", "change", "drop", "pin", "unpin", "sort", "share",
-    "print", "lock", "remind", "minimise", "maximise", "subscribe", "like", "skip", "mark", "archive", "star", "upvote",
+    "google", "remind", "quit", "rename", "empty", "install", "run", "volume", "change", "drop", "pin", "unpin", "sort", "share",
+    "print", "lock", "minimise", "maximise", "subscribe", "like", "skip", "mark", "archive", "star", "upvote",
 }
 CORRECTION = re.compile(r"^(?:(?:no+[\s,]+)?wait|no no|nope|no+|actually|sorry|i mean|scratch that|cancel that|forget that|"
                         r"not that|never ?mind that|instead|oops)\b[\s,.!]*(?:(?:actually|i mean|instead)\b[\s,]*)?", re.I)
@@ -49,6 +52,16 @@ WHOLE = re.compile(r"^(?:(?:hey|ok|okay|please|now|so|also|can you|could you|ope
                    r"friday|saturday|sunday)\b|in (?:an?|half an|\d+|[a-z]+(?:[ -][a-z]+)?) (?:second|minute|hour)s?\b|"
                    r"at (?:\d|noon\b|midnight\b|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b)|"
                    r"tomorrow\b|tonight\b|(?:save|create|make|add|edit|change) (?:an?|this|that|the|my) (?:\w+ )?routine\b)", re.I)
+
+
+# everything after these is the user's own words: "text mom sorry i'm late and send my love" is one message, not three jobs
+_OWN_WORDS = re.compile(r"(?:remind me|(?:text|message|imessage|email|e-mail)|send (?:an? )?(?:text|message|imessage|email|e-mail)(?: message)? to)"
+                        r" (?!(?:editor|field|box)\b)\S+ \S", re.I)
+_UNFINISHED = re.compile(r"\b(?:the|an?|my|your|for|to|of|with|at|from|called|named|and|or)$", re.I)
+
+
+def _own_words(s: str) -> bool:
+    return bool(_OWN_WORDS.match(_POLITE.sub("", tidy(s))))
 
 
 @dataclass
@@ -79,6 +92,8 @@ def split_clauses(text: str, final: bool = False) -> list[Clause]:
     for m in _DELIM.finditer(text):
         if m.start() < pos:
             continue
+        if _own_words(text[start:]):
+            break
         rest = text[m.end():]
         head = text[start:m.start()]
         if WHOLE.match(text[start:].lstrip(" ,")):
@@ -91,7 +106,7 @@ def split_clauses(text: str, final: bool = False) -> list[Clause]:
         rest2 = rest[lj.end():] if lj else rest
         nxt = _first_word(rest2)
         corr = bool(CORRECTION.match(rest2.lstrip(" ,")))
-        boundary = not rest2.strip() or nxt in VERBS or corr
+        boundary = not rest2.strip() or nxt in VERBS or corr or _own_words(rest2)
         if not boundary:
             continue
         out.append(Clause(head.strip(" ,"), start, m.start(), True))
@@ -105,7 +120,7 @@ def split_clauses(text: str, final: bool = False) -> list[Clause]:
     res: list[Clause] = []
     carry = False
     for c in out:
-        cm = CORRECTION.match(c.text)
+        cm = None if _own_words(c.text) else CORRECTION.match(c.text)
         while cm and cm.end() > 0:
             c.correction = True
             c.text = c.text[cm.end():].strip(" ,")
@@ -150,7 +165,7 @@ class EarlyStarter:
                 if fa is not None:
                     if c.text != self._last_tail:
                         self._last_tail, self._tail_since = c.text, now
-                    fast_ok = now - self._tail_since >= self.stable_s
+                    fast_ok = not fa.open_ended and now - self._tail_since >= self.stable_s
             if not (c.complete or fast_ok):
                 break
             if not c.correction and not self._actionable(c.text):
@@ -171,7 +186,7 @@ class EarlyStarter:
             return False
         if parse_fast(text, self.models_fn()) is not None:
             return True
-        return _first_word(t) in VERBS and len(t.split()) >= 2
+        return _first_word(t) in VERBS and len(t.split()) >= 2 and not _UNFINISHED.search(t)    # "open the, uh"
 
     def remaining(self, utterance: str) -> str:
         return utterance[self.consumed:].strip()
@@ -181,18 +196,28 @@ class EarlyStarter:
         return self.stable_s + 0.02 if self._last_tail else 0.0
 
 
-def contextual_fast(text: str, fa: FastAction | None, last_site: str) -> FastAction | None:
-    """'open youtube ... and search for lofi' -> search YouTube, not Google."""
-    from .fastpath import SITES
-    import urllib.parse
+def contextual_fast(text: str, fa: FastAction | None, last_site: str, last_app: str = "") -> FastAction | None:
+    """'open youtube ... and search for lofi' -> search YouTube, not Google. Same for 'open spotify and play drake'.
 
-    if not last_site or last_site not in SITES or not SITES[last_site][1]:
+    After opening some other app, 'search for x' means inside that app, which only the model can do."""
+    from .fastpath import APP_SEARCH, BROWSERS, search_in
+
+    if last_app and fa is not None and fa.steps[0][0] == "type":
+        return None                                      # where it goes in that app (a new note?) needs a look
+    if fa is not None and fa.site:                       # it names the place itself
         return fa
-    m = re.fullmatch(r"(?:and )?(?:search|look up|find)(?: for)? (?P<q>.+?)(?: there| on it)?", normalize(text))
+    m = re.fullmatch(r"(?:and )?(?:(?P<play>play)|search|look up|find)(?: for)? (?P<q>.+?)(?: there| on it| in it)?",
+                     normalize(text))
     if not m:
         return fa
-    url = SITES[last_site][1].format(q=urllib.parse.quote_plus(m.group("q")))
-    return FastAction(f"Searching {last_site.title()} for {m.group('q')}", "open", [("url", url)], True, site=last_site)
+    play = bool(m.group("play"))
+    if last_site and (not play or last_site in ("youtube", "you tube", "spotify")):
+        found = search_in(last_site, m.group("q"), play, web=not last_app)      # stay where it was opened
+        if found is not None:
+            return found
+    if last_app and last_app not in BROWSERS and last_app not in APP_SEARCH and not normalize(text).startswith("google "):
+        return None
+    return fa
 
 
 # --------------------------------------------------------------------------- queue
@@ -233,6 +258,9 @@ class IntentRunner:
         self._group_results: dict[int, list[str]] = {}
         self.progress: ProgressCb | None = None
         self.metrics: list[dict] = []
+        # v0.4: local commands (teach mode "watch me" / "do <skill>") checked before fast-path and the model;
+        # returns None (not ours), a reply string, or an awaitable resolving to (status, summary)
+        self.intercept = None
 
     # -- groups (one utterance / one delegation)
     def new_group(self) -> int:
@@ -259,20 +287,25 @@ class IntentRunner:
         fa = parse_fast(text, models or []) if (use_fast and self.fast is not None) else None
         g = self._group if group is None else group
         if use_fast and self.fast is not None:
-            fa = contextual_fast(text, fa, self._last_site(g))
+            fa = contextual_fast(text, fa, *self._last_place(g))
         it = Intent(text.strip(), fa, early, g, context=context)
         self.queue.append(it)
         self._kick()
         return it
 
-    def _last_site(self, group: int) -> str:
-        for it in reversed(self.history + self.queue + ([self._current] if self._current else [])):
-            if it.group == group and it.fast is not None and it.fast.site:
-                return it.fast.site
-        return ""
+    def _last_place(self, group: int) -> tuple[str, str]:
+        """(site, app) opened last in this request, or the music app that is in front already."""
+        for it in reversed(self.history + ([self._current] if self._current else []) + self.queue):
+            if it.group == group and it.fast is not None and (it.fast.site or it.fast.app):
+                return it.fast.site, it.fast.app
+        front = getattr(self.fast, "front_app", lambda: "")()
+        return ("spotify", "spotify") if front == "spotify" else ("", "")
 
     def cancel_all(self, reason: str = "superseded") -> int:
         n = 0
+        gate = getattr(self.engine, "gate", None)
+        if gate is not None and gate.waiting:
+            gate.answer(False)                           # a later "yes" must not send something given up on
         for it in self.queue:
             it.status = "cancelled"
             self.history.append(it)
@@ -312,7 +345,18 @@ class IntentRunner:
             self._current = it
             it.status = "running"
             try:
-                if it.fast is not None:
+                handled = self.intercept(it.text) if self.intercept is not None else None
+                if handled is not None:
+                    if inspect.isawaitable(handled):
+                        st, summary = await handled
+                    else:
+                        st, summary = "done", str(handled)
+                        if self.ui is not None and summary:
+                            self.ui.toast(summary)
+                    it.status, it.summary = ("done" if st in ("done", "needs_input") else st), summary
+                elif it.fast is not None and it.fast.kind == "send":
+                    it.status, it.summary = await self._send(it.fast)
+                elif it.fast is not None:
                     t0 = time.monotonic()
                     label = await asyncio.to_thread(self.fast.execute, it.fast)
                     it.started_ms = (t0 - it.created) * 1000
@@ -356,6 +400,10 @@ class IntentRunner:
             except asyncio.CancelledError:
                 it.status = "cancelled"
                 raise
+            except NeedsModel as e:
+                log.info("not a quick one after all: %s", e)
+                it.status = "done"
+                self.queue.insert(0, Intent(it.text, None, it.early, it.group, context=it.context))
             except Exception as e:
                 log.exception("intent failed: %s", it.text)
                 it.status, it.summary = "failed", f"Couldn't do that: {str(e)[:120]}"
@@ -364,9 +412,18 @@ class IntentRunner:
                 del self.history[:-60]
                 self._current = None
             if it.status != "cancelled" and it.summary:
-                self._group_results.setdefault(it.group, []).append(it.summary)
+                self._group_results.setdefault(it.group, []).append((it.fast is None, it.summary))
             if not self.pending_in(it.group):
                 self._finish_group(it.group)
+
+    async def _send(self, fa: FastAction) -> tuple[str, str]:
+        """Find out who it goes to, show the exact words, and send only after a yes."""
+        draft = await asyncio.to_thread(self.fast.draft, fa)
+        if isinstance(draft, str):                       # a question or a problem, in words
+            return "done", draft
+        if not await self.engine.ask_user(f'send this to {draft.to}? "{draft.body}"'):
+            return "done", "okay, i didn't send it"
+        return "done", await asyncio.to_thread(self.fast.send, draft)
 
     def _finish_group(self, group: int) -> None:
         res = self._group_results.pop(group, [])
@@ -377,7 +434,9 @@ class IntentRunner:
             status = "failed"
         else:
             status = "done"
-        summary = " ".join(dict.fromkeys(r.strip() for r in res if r.strip()))
+        if host.IS_MAC and any(engine for engine, _ in res):
+            res = [r for r in res if r[0]]           # the instant steps were already shown as toasts
+        summary = " ".join(dict.fromkeys(r.strip() for _, r in res if r.strip()))
         if self.report is not None:
             try:
                 self.report(group, status, summary)
@@ -390,6 +449,8 @@ class IntentRunner:
             from .capture import frame_difference
 
             base = cap.latest_or_grab()
+            if hasattr(cap, "boost"):
+                cap.boost(self.settle_s)
             deadline = since + self.settle_s
             while time.monotonic() < deadline:
                 f = cap.wait_newer(base.id, timeout=0.25)

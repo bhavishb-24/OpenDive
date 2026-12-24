@@ -29,10 +29,12 @@ from .capture import (Frame, ModelImage, ScreenCapture, crop_native, data_url, e
 from .commands import classify_intent
 from .config import Config, action_prices, grounding_mode
 from .costs import CostMeter
+from .plan import PLAN_PROMPT, PLAN_TOOL, Plan
+from .wording import STYLE
 from .guide import GUIDE_TOOL_NAMES, GUIDE_TOOLS, GuideError, annotation_from_guide_call
 from .geometry import Calibration, CoordinateMapper
+from .host import localize_prompt
 from .input import Cancelled, InputController
-from .platforms import localize
 from .safety import ConfirmationGate, Risk
 from .tiers import LIGHT_MODEL, STUCK_MISSES, STUCK_STEPS, start_light
 
@@ -64,7 +66,7 @@ Wi-Fi settings are", "how do I export this?"), they want to be shown, not to hav
 type. Use point_to (animated pointer + ring) on the target, add a short show_bubble or label if it helps, \
 and draw_shape / write_text to annotate. Only act when they ask you to do it. Annotations fade by themselves; \
 use pinned=true only for something the user must keep seeing. Older tools (show_text, draw_circle, \
-draw_underline, draw_arrow, draw_freehand, clear_annotations) still work. Keep bubbles short; emoji are fine.
+draw_underline, draw_arrow, draw_freehand, clear_annotations) still work. Keep bubbles short, casual and lowercase, without emoji.
 
 ## Numbered marks
 Some screenshots carry small numbered boxes ("marks") drawn by OpenDive on detected elements, with a legend \
@@ -74,8 +76,7 @@ click_element(id) (exact centre of that element) or element=id in the guide tool
 ## Finishing
 When the task is done (or impossible), reply with one or two short sentences stating what you verified on \
 screen: the result, the current state, or the one question you need answered. This text is spoken to the \
-user by the voice assistant, so no markdown, no lists, no coordinates."""
-BACKEND_PROMPT = localize(BACKEND_PROMPT)
+user by the voice assistant, so no markdown, no lists, no coordinates. """ + STYLE
 
 REFINE_PROMPT = """You refine click targets. The image is a zoomed crop of a desktop screenshot. An agent \
 intends to click the element under or nearest to the orange crosshair. Return the pixel (in this crop's \
@@ -127,7 +128,7 @@ _BLOCKED_IN_GUIDE = {"click", "double_click", "drag", "type", "keypress"}
 
 @dataclass
 class TaskResult:
-    status: str            # done | cancelled | failed | needs_input | denied
+    status: str            # done | cancelled | failed | needs_input | denied | refused (v0.4 spend cap)
     summary: str
     steps: int = 0
     seconds: float = 0.0
@@ -193,6 +194,7 @@ class ActionEngine:
         self._steer: list[str] = []
         self.busy = False
         self.toolbox: Any = None               # platform tools: tools(), prompt(), owns(name), call(name, args, ask, guide)
+        self.idle_status = bus.LISTENING        # what the pill says between tasks (READY when the mic is closed)
         self._confirm_clicks = False
         self._light = False                    # this task runs on the cheap model for now (tiers.py)
         self._results: list[str] = []          # what tools returned in this task, for a change of model
@@ -214,6 +216,12 @@ class ActionEngine:
         """Run one task. confirm_clicks (early-started tasks): never click before the target area is confirmed
         unchanged in the current frame vs. the screenshot the model saw."""
         self._task = asyncio.current_task()
+        guard = getattr(self, "spend_guard", None)
+        if guard is not None and guard.blocked():
+            msg = guard.refusal()
+            self.ui.toast(msg)
+            return TaskResult("refused", msg)
+        self.plan = None
         self.inp.cancel_event.clear()
         self.inp.release_all()
         self.busy = True
@@ -222,6 +230,7 @@ class ActionEngine:
         if hasattr(self.capture, "set_active"):
             self.capture.set_active(True)
         t0 = time.monotonic()
+        res = None
         try:
             res = await asyncio.wait_for(self._loop(task, context, progress), timeout=self.cfg.max_task_seconds)
         except asyncio.TimeoutError:
@@ -235,13 +244,32 @@ class ActionEngine:
             res = TaskResult("failed", f"Something went wrong: {str(e)[:160]}")
         finally:
             self.busy = False
+            self._end_plan(res.status if res is not None else "cancelled")
             self._confirm_clicks = False
             self._task_cursor(False)
             if hasattr(self.capture, "set_active"):
                 self.capture.set_active(False)      # the live session's governor raises it again while you talk
-            self.ui.set_status(bus.LISTENING)
+            self.ui.set_status(self.idle_status)
         res.seconds = time.monotonic() - t0
         return res
+
+    # ------------------------------------------------------------------ live plan (v0.4)
+    plan: Plan | None = None
+    spend_guard = None
+
+    def set_plan(self, plan: Plan | None) -> str:
+        self.plan = plan
+        setp = getattr(self.ui, "set_plan", None)
+        if setp is not None:
+            setp(plan if (plan is not None and plan.visible) else None)
+        return "ok"
+
+    def _end_plan(self, status: str) -> None:
+        if self.plan is None:
+            return
+        self.plan.finish(status if status in ("done", "failed") else "cancelled")
+        self.set_plan(self.plan)                   # final ticks; the overlay collapses it after a moment
+        self.plan = None
 
     def _task_cursor(self, on: bool) -> None:
         """OpenDive's own cursor: fades in while a task runs, out when it ends (overlay + MPX pointer)."""
@@ -299,6 +327,8 @@ class ActionEngine:
             tools.append(CLICK_ELEMENT_TOOL)
         if self.toolbox is not None:
             tools += self.toolbox.tools()
+        if getattr(self.cfg, "live_plan", True):
+            tools.append(PLAN_TOOL)                  # v0.4: last, so earlier cached prefixes stay identical
         p = action_prices(self.cfg, model)
         if hasattr(self.costs, "set_prices"):
             self.costs.set_prices(*p)
@@ -308,7 +338,8 @@ class ActionEngine:
         p = self.cfg.profile
         kw: dict[str, Any] = {
             "model": ctx.model if ctx else self.cfg.action_model,
-            "instructions": BACKEND_PROMPT + (self.toolbox.prompt() if self.toolbox is not None and ctx else ""),
+            "instructions": localize_prompt(BACKEND_PROMPT) + (PLAN_PROMPT if getattr(self.cfg, "live_plan", True) else "")
+            + (self.toolbox.prompt() if self.toolbox is not None and ctx else ""),
             "tools": ctx.tools if ctx else [{"type": "computer"}, *ANNOTATION_TOOLS, *GUIDE_TOOLS],
             "reasoning": {"effort": p.reasoning_effort},
             "parallel_tool_calls": True,
@@ -650,6 +681,8 @@ class ActionEngine:
             self.ui.redraw()
         elif name == "click_element":
             out = await self._click_element(args, st, ctx)
+        elif name == "update_plan":
+            out = self.set_plan(Plan.from_args(args))
         elif self.toolbox is not None and self.toolbox.owns(name):
             self.ui.set_status(bus.WORKING)
             out, acted = await self.toolbox.call(name, args, lambda risk: self._ask_user(risk, progress),
@@ -743,15 +776,18 @@ class ActionEngine:
         return await self._ask_user(risk, progress)
 
     async def _ask_user(self, risk: Risk, progress: ProgressCb | None) -> bool:
-        self.ui.set_status(bus.CONFIRM)
-        self.ui.ask_confirmation(risk.summary)
         await self._emit(progress, f"Need the user's OK before continuing: {risk.summary} Ask them to say yes or no.", True)
+        return await self.ask_user(risk.summary, risk.category, bus.WORKING)
+
+    async def ask_user(self, question: str, category: str = "send", then: str | None = None) -> bool:
+        """Show a question with Yes and No and wait. No answer is a no."""
+        self.ui.set_status(bus.CONFIRM)
+        self.ui.ask_confirmation(question)
         try:
-            ok = await self.gate.ask(risk)
+            return await self.gate.ask(Risk(category, question))
         finally:
             self.ui.ask_confirmation(None)
-            self.ui.set_status(bus.WORKING)
-        return ok
+            self.ui.set_status(then or self.idle_status)
 
     async def _do_computer_call(self, item: dict, st: _StepState) -> None:
         st.computer_calls.append(item)

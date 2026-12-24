@@ -270,6 +270,7 @@ class WindowsOverlay(Overlay):
         self._items = []
         self._ann_cache = {}
         self._text_win = None
+        self.suggest = None                   # (typed text) -> rows under the text box, see entry.py
         self._last_frame = 0.0
         self._ticking = False
         self._fast_timer = False
@@ -475,7 +476,7 @@ class WindowsOverlay(Overlay):
             self._text_win = None
             if text and self.on_text:
                 self.on_text(text)
-        self._text_win = TextEntry(m.x + m.w // 2, int(top + 10 * s), s, closed)
+        self._text_win = TextEntry(m.x + m.w // 2, int(top + 10 * s), s, closed, self.suggest)
 
     def close(self) -> None:
         self._precise_timer(False)
@@ -503,6 +504,9 @@ class WindowsOverlayUi(OverlayUi):
             self.o._dirty_pending = True
             self.o.kick()
         self.o.loop.post(run)
+
+    def _later(self, seconds, fn):
+        self.o.loop.later(seconds, fn)
 
     def _scale(self) -> float:
         return self.o.scale

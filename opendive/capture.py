@@ -21,6 +21,7 @@ from typing import Callable
 
 import numpy as np
 
+from . import host
 from .geometry import Region, model_size_for
 
 log = logging.getLogger("opendive.capture")
@@ -124,6 +125,14 @@ def frame_difference(a: Frame, b: Frame, box: tuple[int, int, int, int] | None =
     if A.size == 0:
         return 0.0
     return float(np.abs(A.astype(np.int16) - B.astype(np.int16)).mean())
+
+
+def changed_pixels(a: Frame, b: Frame) -> int:
+    """How many pixels clearly differ. Unlike an average over the screen this notices one new digit."""
+    if a.bgra.shape != b.bgra.shape:
+        return a.width * a.height
+    d = np.abs(a.bgra[::2, ::2, :3].astype(np.int16) - b.bgra[::2, ::2, :3].astype(np.int16)).max(axis=2)
+    return int((d > 24).sum()) * 4
 
 
 def draw_pointer(rgb: np.ndarray, px: int, py: int, scale: float = 1.0) -> np.ndarray:
@@ -249,6 +258,17 @@ def _xlib_root_region() -> Region:
 
 
 def make_backend(kind: str = "auto", monitor: int = 0, fps: int = 10):
+    if host.IS_MAC:
+        from .platforms.macos import make_capture_backend
+
+        return make_capture_backend(kind, monitor, fps)
+    from .platforms.linux.wayland import is_wayland
+
+    if kind in ("auto", "portal", "pipewire") and (kind != "auto" or is_wayland()):
+        # v0.4 Wayland: ScreenCast portal + PipeWire (X11 sessions never take this branch)
+        from .platforms.linux.portal import PortalCapture
+
+        return PortalCapture()
     if kind in ("auto", "mss"):
         try:
             return _MssBackend(monitor)
@@ -369,6 +389,8 @@ class ScreenCapture:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._boost_until = 0.0
+        self.sleep_when_idle = False           # take no screenshots at all between tasks (macOS, nobody listening)
+        self._active = False
 
     # -- lifecycle
     def start(self) -> "ScreenCapture":
@@ -387,11 +409,16 @@ class ScreenCapture:
 
     def set_active(self, active: bool) -> None:
         """Full capture rate while the user talks or a task runs, idle rate otherwise (v0.3 CPU)."""
+        self._active = bool(active)
         self.fps = self.active_fps if active else min(self.active_fps, self.idle_fps)
 
     def boost(self, seconds: float = 1.5) -> None:
         """Capture at up to 30 fps for a moment (right after actions) for fast verification."""
         self._boost_until = time.monotonic() + seconds
+
+    @property
+    def asleep(self) -> bool:
+        return self.sleep_when_idle and not self._active and time.monotonic() >= self._boost_until
 
     def _should_grab(self, now: float) -> tuple[bool, bool]:
         """(grab, is_verification_grab)."""
@@ -406,6 +433,9 @@ class ScreenCapture:
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            if self.asleep:
+                self._stop.wait(0.1)
+                continue
             t0 = time.monotonic()
             grab, verify = self._should_grab(t0)
             if grab:
@@ -449,7 +479,7 @@ class ScreenCapture:
             return self._latest
 
     def latest_or_grab(self) -> Frame:
-        f = self.latest
+        f = None if self.asleep else self.latest          # the last frame may be hours old after a sleep
         return f if f is not None else self.grab_now()
 
     def wait_newer(self, frame_id: int, timeout: float = 1.0) -> Frame | None:
