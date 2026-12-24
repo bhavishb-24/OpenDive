@@ -140,7 +140,7 @@ def test_bubbles_stream_then_fade():
     sc.frame(0.0)
     sc.add_bubble("On it", 1.0, "reply", final=False)
     sc.add_bubble("On it — opening Settings", 1.2, "reply", final=False)
-    assert len(sc.bubbles) == 1 and sc.bubbles[0].text.endswith("Settings")
+    assert len(sc.bubbles) == 1 and sc.bubbles[0].text == "on it, opening settings"
     sc.add_bubble("On it — opening Settings", 1.4, "reply", final=True)
     keys = [i.key for i in sc.frame(2.0)]
     assert any(k.startswith("bubble") for k in keys)

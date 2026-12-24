@@ -6,7 +6,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from ...fastpath import FastExecutor
+from ...fastpath import SITES, FastExecutor, NeedsModel
 
 _DIRS = ("/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
          "~/Applications", "/System/Library/CoreServices/Applications")
@@ -16,7 +16,9 @@ _ALIAS = {
     "vscode": "visual studio code", "code": "visual studio code", "word": "microsoft word", "excel": "microsoft excel",
     "powerpoint": "microsoft powerpoint", "teams": "microsoft teams", "text editor": "textedit",
     "task manager": "activity monitor", "system monitor": "activity monitor", "the terminal": "terminal",
-    "imessage": "messages", "zoom": "zoom.us",
+    "imessage": "messages", "zoom": "zoom.us", "outlook": "microsoft outlook", "onenote": "microsoft onenote",
+    "edge": "microsoft edge", "brave": "brave browser", "apple music": "music", "apple maps": "maps", "apple tv": "tv",
+    "keynote": "keynote creator studio", "pages": "pages creator studio", "numbers": "numbers creator studio",
 }
 _FINDER = "/System/Library/CoreServices/Finder.app"
 
@@ -61,7 +63,15 @@ def find_app(name: str) -> str | None:
     if n in ("browser", "web browser"):
         return default_browser()
     apps = installed()
-    return apps.get(n) or apps.get(_ALIAS.get(n, ""))
+    if n in apps or _ALIAS.get(n) in apps:
+        return apps.get(n) or apps[_ALIAS[n]]
+    joined = {p for k, p in apps.items() if k.replace(" ", "") == n.replace(" ", "")}    # "roblox studio", "voice memos"
+    return joined.pop() if len(joined) == 1 else None
+
+
+def apps_with_sites() -> list[str]:
+    """Installed apps that also have a well-known website, where a model tends to pick the website."""
+    return sorted({os.path.basename(p).removesuffix(".app") for p in map(find_app, SITES) if p})
 
 
 def default_browser() -> str | None:
@@ -104,6 +114,14 @@ def wait_front(path: str | None, timeout: float = 4.0) -> bool:
     return False
 
 
+def wait_opened(target: str, browser: str = "", timeout: float = 3.0) -> bool:
+    """Wait until what open_target() started is in front: an app, or the browser for an address."""
+    if target.startswith("http"):
+        return wait_front(find_app(browser) if browser else default_browser(), timeout)
+    cmd = app_command(target)
+    return wait_front(cmd[-1], timeout) if cmd else False
+
+
 def frontmost_name() -> str:
     from AppKit import NSWorkspace
 
@@ -120,6 +138,10 @@ class MacFastExecutor(FastExecutor):
         super().__init__(inp, browser, active_window_rect=lambda: snapper.window_rect() if snapper is not None and
                          snapper.available else None, **kw)
         self.snapper = snapper
+        self.timers = None                                # app.py gives it one that can send notifications
+
+    def front_app(self) -> str:
+        return frontmost_name().lower()
 
     def _host_op(self, op: str, arg) -> bool:
         if op == "url":
@@ -128,6 +150,9 @@ class MacFastExecutor(FastExecutor):
         elif op == "app":
             self._popen(list(arg))
             wait_front(arg[-1])
+        elif op == "applink":                            # a place inside an app, e.g. Spotify's search results
+            self._popen(["open", "-a", *arg])
+            wait_front(arg[0])
         elif op == "volume":
             self._osa(volume_script(arg))
         elif op == "activate":
@@ -136,6 +161,33 @@ class MacFastExecutor(FastExecutor):
                 raise RuntimeError(f"no app called {arg}")
             self._popen(cmd)
             wait_front(cmd[-1])
+        elif op in ("media", "quit", "dark", "brightness", "say"):
+            from . import quick
+
+            do = {"media": quick.media, "quit": quick.quit_app, "dark": quick.dark_mode, "brightness": quick.brightness, "say": quick.say}
+            self._said = do[op](arg) or ""
+        elif op == "type":
+            if self.snapper is None or not self.snapper.typing():
+                raise NeedsModel("no text field has the keyboard")
+            self.inp.type_text(arg)
+        elif op in ("timer", "timer_off", "timer_left"):
+            from .later import Timers
+
+            self.timers = self.timers or Timers()
+            self._said = self.timers.start(*arg) if op == "timer" else self.timers.cancel() if op == "timer_off" else self.timers.left()
+        elif op == "reminder":
+            from .later import add_reminder
+
+            self._said = add_reminder(*arg)
+        elif op == "email":
+            from . import people
+
+            d = people.find(arg, mail=True)
+            if isinstance(d, str):
+                self._said = d
+            else:
+                self._popen(["open", people.mail_link(d)])
+                self._said = f"the email to {d.to} is ready. check it, then hit send"
         elif op == "xdotool":
             self._minimize()
         elif op == "wmctrl":
@@ -143,6 +195,17 @@ class MacFastExecutor(FastExecutor):
         else:
             return False
         return True
+
+    def draft(self, fa):
+        """Who a message goes to and its words, or something to tell the user instead."""
+        from .people import find
+
+        return find(fa.steps[0][1])
+
+    def send(self, draft) -> str:
+        from .people import send
+
+        return send(draft)
 
     def _osa(self, script: str) -> None:
         r = self._run(["osascript", "-e", script])

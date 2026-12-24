@@ -30,6 +30,7 @@ from .commands import classify_intent
 from .config import Config, action_prices, grounding_mode
 from .costs import CostMeter
 from .plan import PLAN_PROMPT, PLAN_TOOL, Plan
+from .wording import STYLE
 from .guide import GUIDE_TOOL_NAMES, GUIDE_TOOLS, GuideError, annotation_from_guide_call
 from .geometry import Calibration, CoordinateMapper
 from .host import localize_prompt
@@ -64,7 +65,7 @@ Wi-Fi settings are", "how do I export this?"), they want to be shown, not to hav
 type. Use point_to (animated pointer + ring) on the target, add a short show_bubble or label if it helps, \
 and draw_shape / write_text to annotate. Only act when they ask you to do it. Annotations fade by themselves; \
 use pinned=true only for something the user must keep seeing. Older tools (show_text, draw_circle, \
-draw_underline, draw_arrow, draw_freehand, clear_annotations) still work. Keep bubbles short; emoji are fine.
+draw_underline, draw_arrow, draw_freehand, clear_annotations) still work. Keep bubbles short, casual and lowercase, without emoji.
 
 ## Numbered marks
 Some screenshots carry small numbered boxes ("marks") drawn by OpenDive on detected elements, with a legend \
@@ -74,7 +75,7 @@ click_element(id) (exact centre of that element) or element=id in the guide tool
 ## Finishing
 When the task is done (or impossible), reply with one or two short sentences stating what you verified on \
 screen: the result, the current state, or the one question you need answered. This text is spoken to the \
-user by the voice assistant, so no markdown, no lists, no coordinates."""
+user by the voice assistant, so no markdown, no lists, no coordinates. """ + STYLE
 
 REFINE_PROMPT = """You refine click targets. The image is a zoomed crop of a desktop screenshot. An agent \
 intends to click the element under or nearest to the orange crosshair. Return the pixel (in this crop's \
@@ -721,15 +722,18 @@ class ActionEngine:
         """Only used for OpenAI's own pending_safety_checks (prompt-injection guard), see config."""
         if self.cfg.api_safety_checks == "acknowledge":
             return True
-        self.ui.set_status(bus.CONFIRM)
-        self.ui.ask_confirmation(risk.summary)
         await self._emit(progress, f"Need the user's OK before continuing: {risk.summary} Ask them to say yes or no.", True)
+        return await self.ask_user(risk.summary, risk.category, bus.WORKING)
+
+    async def ask_user(self, question: str, category: str = "send", then: str | None = None) -> bool:
+        """Show a question with Yes and No and wait. No answer is a no."""
+        self.ui.set_status(bus.CONFIRM)
+        self.ui.ask_confirmation(question)
         try:
-            ok = await self.gate.ask(risk)
+            return await self.gate.ask(Risk(category, question))
         finally:
             self.ui.ask_confirmation(None)
-            self.ui.set_status(bus.WORKING)
-        return ok
+            self.ui.set_status(then or self.idle_status)
 
     async def _do_computer_call(self, item: dict, st: _StepState) -> None:
         st.computer_calls.append(item)

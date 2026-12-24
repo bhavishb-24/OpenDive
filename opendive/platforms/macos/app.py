@@ -257,6 +257,11 @@ class App(NSObject):
         self.overlay, self.ui = ov, MacOverlayUi(ov)
         self.backend = Backend(cfg, self.ui, text_only=self.text_only, dry_run=self.dry_run).start()
         ov.annotations = self.backend.annotations
+        fast = self.backend.runner.fast if self.backend.runner is not None else None
+        if fast is not None:
+            from .later import Timers
+
+            fast.timers = Timers(self.notifier, self.ui.toast)
         self.hotkeys = MacHotkeys({cfg.hotkey: self.toggle_listening, cfg.text_hotkey: self.open_text},
                                   on_double_esc=self.backend.stop_or_end)
         self.palette = MacPalette.alloc().init().build(self.backend.submit_text, self.backend.skills.names)

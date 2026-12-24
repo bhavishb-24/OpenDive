@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import bus
+from .wording import casual
 
 # --------------------------------------------------------------------------- geometry (logical px)
 
@@ -361,7 +362,7 @@ class OverlayScene:
         self.level = max(0.0, min(1.0, float(level)))
 
     def add_bubble(self, text: str, now: float, kind: str = "reply", final: bool = True, seconds: float | None = None) -> None:
-        text = " ".join(text.split())
+        text = casual(" ".join(text.split()))
         if not text:
             return
         read = seconds if seconds is not None else min(12.0, 2.6 + 0.055 * len(text))
@@ -573,8 +574,8 @@ class OverlayScene:
             y += 28
         cx = mx + mw / 2
         self.bubbles = [b for b in self.bubbles if now < b.until + self.FADE_OUT]
-        for b in sorted(self.bubbles, key=lambda b: (b.kind != "reply", b.created)):
-            if b.kind == "reply":
+        for b in sorted(self.bubbles, key=lambda b: ("question", "reply").index(b.kind) if b.kind in ("question", "reply") else 2):
+            if b.kind != "toast":
                 size, weight, maxw = 17.0, "bold", 620.0
             else:
                 size, weight, maxw = 13.5, "semibold", 520.0
@@ -591,7 +592,7 @@ class OverlayScene:
             def mk(bx=bx, by=by, a=a, sc=sc, text=text, size=size, weight=weight, maxw=maxw, r=r, kind=kind):
                 return sk.render_sprite(r.x, r.y, r.w, r.h, S, lambda cv: sk.paint_bubble(
                     cv, bx, by, text, size, weight, a, sc, maxw,
-                    fill=(10, 10, 11) if kind == "reply" else (28, 28, 30), fill_a=0.94 if kind == "reply" else 0.88))
+                    fill=(10, 10, 11) if kind != "toast" else (28, 28, 30), fill_a=0.94 if kind != "toast" else 0.88))
             items.append(DrawItem(f"bubble-{id(b)}", self._cached(f"bubble-{id(b)}", sig, mk), r))
             y += bh + 8
 

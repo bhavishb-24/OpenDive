@@ -894,8 +894,11 @@ class OverlayUi(bus.NullUi):
             self.o.confirm_text = summary
             if self.o.scene is not None:
                 self.o.scene.confirm_text = summary
+                for b in self.o.scene.bubbles:           # its own kind: what the voice model says meanwhile must not cover it
+                    if b.kind == "question":
+                        b.until = min(b.until, time.monotonic())
                 if summary:
-                    self.o.scene.add_bubble(summary, time.monotonic(), "reply", final=True, seconds=90)
+                    self.o.scene.add_bubble(summary, time.monotonic(), "question", final=True, seconds=90)
         self._idle(f)
 
     def toast(self, text):

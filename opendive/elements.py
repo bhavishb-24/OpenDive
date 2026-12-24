@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import time
+from types import SimpleNamespace
 from typing import Any
 
 from . import bus, host
@@ -22,11 +23,13 @@ from .config import Config
 from .engine import ActionEngine, TaskResult, _StepState, _TaskCtx
 from .geometry import CoordinateMapper
 from .plan import PLAN_TOOL, Plan
+from .wording import STYLE
 
 log = logging.getLogger("opendive.elements")
 
 NORM = 1000.0
 MAX_WAIT_S = 35.0            # longest pause for a per-minute limit; a longer one means the daily quota is gone
+SLOW_S = 3.0                 # a chosen model that usually takes longer than this is worth a word
 CALL_TIMEOUT_S = 8.0        # a busy model is skipped after this long (normal answers take 1-3 s)
 MAX_STEPS = 25               # a quick model that needs more than this is lost
 SOME_PX = 50                 # more than a blinking text cursor, less than one digit
@@ -52,7 +55,7 @@ Rules
 - Never send, post, buy, pay, delete or change a security setting unless the task itself asks for exactly that.
   If it is unclear, call finish with a question.
 - When the task is done or impossible, or it was only a question, call finish with one or two short plain sentences
-  about what you see. Do not claim anything the screen does not show."""
+  about what you see. Do not claim anything the screen does not show. """ + STYLE
 
 GUIDE_NOTE = "The user wants to be SHOWN where or how, not to have it done: call point_to on the right element, then finish."
 
@@ -102,6 +105,40 @@ PLAN_NOTE = """- Only for tasks of three or more distinct steps: also call updat
   the user can follow along. First with all steps (labels of at most 6 words, the first one active), then when one is done."""
 
 
+_CLICK = re.compile(r"(?:click|press|tap|hit|push)(?: on)?(?: the)? (?P<x>.+)", re.I)
+_KIND = re.compile(r" (?:button|link|tab|icon|menu|checkbox|option)$")
+_PASSIVE = {"text", "image", "row", "cell", "label", "static", "heading", "paragraph", "menu item"}
+
+
+def _plain(s: str) -> str:
+    return " ".join(re.sub(r"[^\w+\-]+", " ", s.lower()).split())
+
+
+def click_names(task: str) -> set[str]:
+    """What to click when the whole task is one plain click: 'click the view history link' -> its possible names."""
+    from .fastpath import KEYS, normalize
+
+    m = _CLICK.fullmatch(normalize(task))
+    if not m or m.group("x") in KEYS:
+        return set()
+    x = _plain(m.group("x"))
+    return {n for n in (x, _KIND.sub("", x)) if n}
+
+
+def only_match(names: set[str], elements: list, region) -> Any:
+    """The one control on screen with exactly this name. None when there is none, or any doubt about which."""
+    if not names:
+        return None
+    hits = [e for e in elements if e.name and _plain(e.name) in names
+            and region.x <= e.center[0] < region.x + region.width and region.y <= e.center[1] < region.y + region.height]
+    ctl = [e for e in hits if e.source == "atspi" and e.role not in _PASSIVE]
+    if not ctl:
+        return None
+    best = min(ctl, key=lambda e: e.area)                  # a link inside a tab with the same name is one target
+    big = max(ctl, key=lambda e: e.area)
+    return best if all(big.contains(*e.center, 2) for e in hits) else None
+
+
 class QuotaError(RuntimeError):
     pass
 
@@ -126,6 +163,13 @@ def retry_after_s(err: Exception) -> float | None:
         return max(0.5, h * 3600 + mi * 60 + s)
     m = re.search(r"retryDelay\W+(\d+(?:\.\d+)?)s", str(err))
     return max(0.5, float(m.group(1))) if m else 60.0 if code == 429 else 20.0
+
+
+_MESSAGE = re.compile(r"\b(?:send|text|message|e-?mail|dm|reply|respond|write (?:to|back))\b", re.I)
+_SEND_NAME = re.compile(r"send(?: (?:message|email|mail|now|reply))?|reply", re.I)
+ASK_TO_SEND = _tool("ask_to_send", "Show the user the finished message and wait for their yes or no.",
+                    {"to": {"type": "string"}, "text": {"type": "string", "description": "The exact words"}}, ["to", "text"])
+SEND_NOTE = "- When a message or email is written, call ask_to_send with its exact words before the click or key that sends it."
 
 
 def split_keys(combo: str) -> list[str]:
@@ -153,6 +197,9 @@ class ElementEngine(ActionEngine):
     def __init__(self, cfg: Config, client: Any, *a, **kw):
         super().__init__(cfg, client, *a, **kw)
         self._limited: dict[str, float] = {}         # model -> monotonic time it is usable again
+        self._took: dict[str, list[float]] = {}      # model -> seconds of its last answers
+        self._told_slow = False
+        self._all: list = []                         # everything found on the last screen, also what got no number
 
     @property
     def model(self) -> str:
@@ -170,6 +217,9 @@ class ElementEngine(ActionEngine):
         if now - self._last_warm >= 15.0 and self.cfg.warm_connections:
             self._last_warm = now
             self._warm_task = asyncio.ensure_future(self._warm())
+            f = self.capture.latest
+            if f is not None and self.cfg.precompute_marks and self.grounder is not None and self.grounder.enabled:
+                self.grounder.submit(f)              # read the screen while the user is still talking
 
     async def refine(self, *a, **kw):
         raise RuntimeError("the element engine clicks known elements, there is nothing to refine")
@@ -181,8 +231,31 @@ class ElementEngine(ActionEngine):
         from .commands import classify_intent
 
         guide = self.cfg.guide_enforce and classify_intent(task) == "guide"
-        return _TaskCtx(self.model, "marks", "guide" if guide else "act",
-                        GUIDE_TOOLS if guide else [*ACT_TOOLS, PLAN] if self.cfg.live_plan else ACT_TOOLS)
+        tools = GUIDE_TOOLS if guide else [*ACT_TOOLS, PLAN] if self.cfg.live_plan else ACT_TOOLS
+        if host.IS_MAC and not guide and _MESSAGE.search(task):
+            tools = [*tools, ASK_TO_SEND]
+        return _TaskCtx(self.model, "marks", "guide" if guide else "act", tools)
+
+    async def run_task(self, *a, **kw) -> TaskResult:
+        res = await super().run_task(*a, **kw)
+        slow = self._slow_words() if res.status in ("done", "failed") else ""
+        if slow:
+            self._told_slow = True
+            res.summary = f"{res.summary.rstrip()} {slow}"
+        return res
+
+    def _slow_words(self) -> str:
+        """Once per start: the chosen model is slow and the quick one is not."""
+        from .config import model_label
+
+        fast, took = Config().gemini_elements_model, self._took.get(self.model, [])
+        if self._told_slow or self.model == fast or len(took) < 3 or fast not in self._candidates() or \
+                self._limited.get(fast, 0.0) > time.monotonic():
+            return ""
+        usual = sorted(took)[len(took) // 2]
+        if usual < SLOW_S:
+            return ""
+        return f'by the way, {model_label(self.model)} is slow today, about {usual:.0f} seconds a step. say "use the faster model" to switch.'
 
     # ------------------------------------------------------------------ model calls
     def _candidates(self) -> list[str]:
@@ -206,10 +279,15 @@ class ElementEngine(ActionEngine):
                 await asyncio.sleep(wait + 0.1)
                 continue
             m = free[0]
+            t0 = time.monotonic()
             try:
-                return m, await self._complete(m, ctx, messages)
+                out = await self._complete(m, ctx, messages)
+                self._took[m] = [*self._took.get(m, [])[-6:], time.monotonic() - t0]
+                return m, out
             except Exception as e:
                 wait = retry_after_s(e)
+                if isinstance(e, (TimeoutError, asyncio.TimeoutError)):
+                    self._took[m] = [*self._took.get(m, [])[-6:], time.monotonic() - t0]
                 if wait is None:
                     raise
                 self._limited[m] = time.monotonic() + wait
@@ -228,6 +306,7 @@ class ElementEngine(ActionEngine):
         marks = []
         if self.grounder is not None and self.grounder.enabled:
             es = self.grounder.get(frame, timeout=max(1.5, self.cfg.grounding_budget_ms / 1000.0))
+            self._all = es.elements if es is not None else []
             marks = mark_candidates(es.elements, 110) if es is not None else []
         r = frame.region
         lines, size = [], 0
@@ -261,10 +340,18 @@ class ElementEngine(ActionEngine):
             desktop="Mac (macOS)" if mac else "Linux desktop",
             shortcuts="cmd+l address bar, cmd+t new tab, cmd+w close, cmd+space Spotlight" if mac
             else "ctrl+l address bar, ctrl+t new tab, ctrl+w close tab")
+        if mac:
+            from .platforms.macos.apps import apps_with_sites
+
+            if apps := apps_with_sites():
+                system += (f"\n- Installed as apps: {', '.join(apps)}. Open these by name, not their web address, unless the "
+                           "user asks for the website or browser.")
         if ctx.intent == "guide":
             system += "\n" + GUIDE_NOTE
         elif PLAN in ctx.tools:
             system += "\n" + PLAN_NOTE
+        if ASK_TO_SEND in ctx.tools:
+            system += "\n" + SEND_NOTE
         return [{"role": "system", "content": system}, {"role": "user", "content": [
             {"type": "text", "text": body}, {"type": "image_url", "image_url": {"url": image}}]}]
 
@@ -277,6 +364,8 @@ class ElementEngine(ActionEngine):
         notes: list[str] = []
         read = ""
         last, repeats, worked, did = None, 0, False, ""     # the previous step: what, how often, visible effect, words
+        names = click_names(task) if ctx.intent == "act" else set()
+        may_send = ASK_TO_SEND not in ctx.tools or bool(names)     # "click send" is the yes already
         frame, seen_at, idle = await asyncio.to_thread(self._loaded_frame), "", 0
         for step in range(1, min(MAX_STEPS, self.cfg.max_steps) + 1):
             self.ui.set_status(bus.THINKING)
@@ -296,15 +385,21 @@ class ElementEngine(ActionEngine):
                 "STEPS DONE:\n" + "\n".join(steps[-12:]) if steps else "", "\n".join(notes),
                 f"ON SCREEN NOW: {where}\n{listing}",
                 "Is the task already complete? Then call finish. Otherwise do the next step." if steps else "") if p)
-            image = await asyncio.to_thread(self._image, frame, marks)
-            t1 = time.monotonic()
-            try:
-                model, resp = await self._ask(ctx, self._messages(ctx, body, image))
-            except QuotaError as e:
-                return TaskResult("failed", str(e), step)
-            t2 = time.monotonic()
-            self._bill(resp.usage)
-            msg = resp.choices[0].message
+            hit = only_match(names, self._all, frame.region) if step == 1 else None
+            num = next((i for i, e in marks.items() if hit is not None and e.box() == hit.box()), None)
+            if num is not None:                         # exactly one control has that name: nothing to ask a model
+                t1 = t2 = time.monotonic()
+                model, msg = "no model", _named_click(num)
+            else:
+                image = await asyncio.to_thread(self._image, frame, marks)
+                t1 = time.monotonic()
+                try:
+                    model, resp = await self._ask(ctx, self._messages(ctx, body, image))
+                except QuotaError as e:
+                    return TaskResult("failed", str(e), step)
+                t2 = time.monotonic()
+                self._bill(resp.usage)
+                msg = resp.choices[0].message
             calls = msg.tool_calls or []
             log.info("step %d [%s]: look %.0f ms · model %.0f ms · %d elements · %s", step, model, (t1 - t0) * 1000,
                      (t2 - t1) * 1000, len(marks), ", ".join(c.function.name for c in calls) or "text")
@@ -314,6 +409,7 @@ class ElementEngine(ActionEngine):
                 return _finished(msg.content, step)
             st = _StepState(frame=frame, mapper=CoordinateMapper(frame.region, 1.0, None), marks=marks)
             notes = []
+            was_loading = bool(names) and await asyncio.to_thread(self._is_loading)
             moved_on = False                            # the numbers are stale after something changed the screen
             for c in calls:
                 name = c.function.name
@@ -331,6 +427,16 @@ class ElementEngine(ActionEngine):
                     if len(calls) > 1 and st.acted:
                         break                          # it has not seen the result of its own actions yet
                     return _finished(str(args.get("message", "")), step)
+                if name == "ask_to_send" and not may_send:
+                    if not await self.ask_user(f'send this to {args.get("to", "them")}? "{args.get("text", "")}"', "send", bus.WORKING):
+                        return TaskResult("done", "okay, i didn't send it.", step)
+                    may_send = True
+                    steps.append(f"{len(steps) + 1}. the user said yes: send it now, exactly as written")
+                    frame = await asyncio.to_thread(self.capture.grab_now)
+                    break                              # it may have waited a while: look again first
+                if name == "click" and not may_send and _SEND_NAME.fullmatch(_plain(self._clicked_name(c, marks))):
+                    steps.append(f"{len(steps) + 1}. click: not done, call ask_to_send first")
+                    break
                 if moved_on and (name == "open" or any(args.get(k) is not None for k in ("element", "x", "to_element"))):
                     steps.append(f"{len(steps) + 1}. {name}: not run, the screen changed; use the new list")
                     break
@@ -363,8 +469,13 @@ class ElementEngine(ActionEngine):
                     if note and changed_pixels(frame, new) <= SOME_PX:
                         notes.append("Nothing visibly changed after your last click. It may have missed.")
                 changed = changed_pixels(frame, new)
-                if await asyncio.to_thread(self._is_loading):
-                    new = await asyncio.to_thread(self._loaded_frame)
+                got = self._clicked_name(calls[0], marks) if names and len(calls) == 1 and st.last_click_screen else ""
+                asked = any(set(n.split()) <= set(_plain(got).split()) for n in names)     # the one thing asked for
+                loading = await asyncio.to_thread(self._is_loading)
+                if asked and (loading and not was_loading or changed > 0.01 * frame.width * frame.height):
+                    return _finished(f"Clicked {got}.", step)              # and the screen reacted to it
+                if loading:
+                    new = await asyncio.to_thread(self._loaded_frame, 5.0, frame)
                     changed = max(changed, changed_pixels(frame, new))
                 idle = 0 if changed > SOME_PX else idle + 1
                 if idle >= MAX_IDLE:
@@ -383,12 +494,41 @@ class ElementEngine(ActionEngine):
             log.debug("loading check failed: %s", e)
             return False
 
-    def _loaded_frame(self, limit_s: float = 5.0):
-        """The screen now, or once the page in front has finished loading."""
+    def _loaded_frame(self, limit_s: float = 5.0, before=None):
+        """The screen now, or once the page in front has finished loading.
+
+        With `before` (the screen before the last action) a page that still loads adverts or pictures is enough, once
+        it has replaced the old one, has something on it and has stopped moving. Without it nobody can tell an old
+        page from the new one, so it waits for the whole page."""
         end = time.monotonic() + limit_s
+        prev, still = None, 0
         while self._is_loading() and time.monotonic() < end:
             self.inp.wait(0.15)
+            if before is None:
+                continue
+            now = self.capture.grab_now()
+            area = now.width * now.height
+            calm = prev is not None and changed_pixels(prev, now) < 0.002 * area
+            still = still + 1 if calm and changed_pixels(before, now) > 0.15 * area else 0
+            prev = now
+            if still >= 2 and self._page_has_content():
+                return now
         return self.capture.grab_now()
+
+    def _page_has_content(self) -> bool:
+        try:
+            return bool(getattr(self.snapper, "page_has_content", lambda: False)())
+        except Exception as e:
+            log.debug("page check failed: %s", e)
+            return False
+
+    @staticmethod
+    def _clicked_name(call, marks: dict) -> str:
+        try:
+            a = json.loads(call.function.arguments or "{}")
+            return marks[int(a["element"])].name if call.function.name == "click" else ""
+        except (KeyError, TypeError, ValueError):
+            return ""
 
     @staticmethod
     def _signature(name: str, args: dict, st: _StepState) -> str:
@@ -409,6 +549,25 @@ class ElementEngine(ActionEngine):
         self.ui.set_cost(self.costs.label())
 
     # ------------------------------------------------------------------ tools
+    def _wait_opened(self, what: str, before, limit_s: float = 1.2) -> None:
+        """Until the app or page shows up, at most as long as the fixed wait this replaces."""
+        end = time.monotonic() + limit_s
+        if host.IS_MAC:
+            from .platforms.macos.apps import wait_opened
+
+            wait_opened(what, self.cfg.browser)
+            end = max(end, time.monotonic() + 0.5)       # a slow app still has to draw its window
+        web = what.startswith("http")
+        while time.monotonic() < end:
+            self.inp.wait(0.1)
+            if web:                                      # an empty new tab is a change, but not the page
+                if self._is_loading():
+                    return
+                continue
+            now = self.capture.grab_now()
+            if changed_pixels(before, now) > 0.05 * now.width * now.height:
+                return
+
     async def _target(self, args: dict, st: _StepState, key: str = "element") -> tuple[int, int, str]:
         """Screen point and a name for the log."""
         if args.get(key) is not None:
@@ -446,7 +605,7 @@ class ElementEngine(ActionEngine):
 
                 what = await asyncio.to_thread(open_target, str(args.get("target", "")), self.cfg.browser)
                 st.acted, st.acted_mono = True, time.monotonic()
-                await asyncio.to_thread(inp.wait, 1.2)
+                await asyncio.to_thread(self._wait_opened, what, st.frame)
                 return f"opened {what}"
             if name == "wait":
                 s = min(8.0, max(0.2, float(args.get("seconds") or 1)))
@@ -506,6 +665,11 @@ class ElementEngine(ActionEngine):
             return f"{name}: failed, {e}"
         st.acted, st.acted_mono = True, time.monotonic()
         return done
+
+
+def _named_click(num: int) -> Any:
+    fn = SimpleNamespace(name="click", arguments=json.dumps({"element": num}))
+    return SimpleNamespace(content="", tool_calls=[SimpleNamespace(id="local", function=fn)])
 
 
 def _finished(text: str, step: int) -> TaskResult:

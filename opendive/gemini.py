@@ -562,6 +562,7 @@ GEMINI_LIVE_INSTRUCTIONS = LIVE_INSTRUCTIONS.replace("delegate to the backend", 
     "delegate them", "call computer_task for them").replace("delegate again", "call computer_task again") + """
 - To do anything on the computer, call the computer_task tool with the user's request in their own words (include
   needed details). It runs in the background; keep talking briefly. Its result arrives as the tool response.
+- Timers, reminders, texts, emails, music, the time, the date and the battery are also computer_task: never guess them.
 - Call it once per request. If the result says it failed, tell the user; only try again when they ask you to."""
 
 COMPUTER_TASK_TOOL = {
@@ -593,6 +594,7 @@ class GeminiLiveSession(LiveSession):
         self._closing = False
         self.reconnects = 0
         self._last_request = ""
+        self._last_error: BaseException | None = None
 
     # ---- config
     def live_config(self):
@@ -660,7 +662,9 @@ class GeminiLiveSession(LiveSession):
             return True
         except Exception as e:
             log.error("Gemini Live reconnect failed: %s", e)
-            self.ui.toast(f"Gemini Live disconnected: {str(e)[:80]}")
+            self._last_error = e
+            if self.on_lost is None:
+                self.ui.toast(f"Gemini Live disconnected: {str(e)[:80]}")
             return False
 
     # ---- outgoing
@@ -716,6 +720,8 @@ class GeminiLiveSession(LiveSession):
             if not await self._reconnect():
                 self.closed.set()
                 self.ui.set_status(bus.PAUSED)
+                if self.on_lost is not None:
+                    self.on_lost(self._last_error)
                 return
 
     def _on_msg(self, msg) -> None:
@@ -865,7 +871,7 @@ class GeminiLiveSession(LiveSession):
             self.voice.stop()
         for t in self._tasks + ([self._governor] if self._governor else []):
             t.cancel()
-        for t in (self._reply_timer, self._cmd_timer):
+        for t in (self._reply_timer, self._cmd_timer, self._answer_timer):
             if t is not None:
                 t.cancel()
         if self._mic_stream is not None:

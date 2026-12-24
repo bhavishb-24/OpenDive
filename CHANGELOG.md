@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.5.1 — 2026-12-24
+
+Faster with Gemini's quick models, with the same checks on where it clicks, and many everyday requests that need no model.
+
+### Added (macOS)
+- Instant: pause, next song, quit or close an app, open Downloads and other folders, open a settings page, screenshot, lock, dark
+  mode, brightness, the time, date and battery, reopen a tab, and "type ..." when a text field has the keyboard.
+- Timers ("set a timer for 5 minutes") and reminders in Apple's Reminders ("remind me to call mom at 5").
+- "Text mom i'm on my way" finds the person in Contacts, shows the exact words and sends only after a yes. "Email ..." opens the
+  finished draft. When the model writes a message in another app it has to ask first, too.
+- Backup voice: when the live voice is out of free requests or offline, the Mac turns speech into text itself, on the Mac.
+- When the chosen model is slow, OpenDive says so once; "use the faster model" switches.
+
+### Faster
+
+- "Click view history" and other plain clicks need no model when exactly one control on screen has that name. Two
+  matches, or the same words anywhere else on screen, still go to the model.
+- After a plain click on the named control that visibly worked, it no longer asks the model whether it is done.
+- After a click it carries on once the new page is readable, instead of waiting for the last advert.
+- Opening an app or page waits until it shows up rather than a fixed 1.2 seconds.
+- Text is read while the buttons are being collected, and not read again when nothing on screen moved.
+
+### Changed
+- Replies sound like a person: lowercase, plain words, no em dashes and no decorative emoji. Links, file names, codes and quoted
+  text keep their capitals.
+
+### Fixed
+- "Um open uh spotify" is understood like "open spotify", and "open the, uh ..." no longer starts before you finish.
+- "Open spotify" opened the website although the app is installed (also ChatGPT, Maps, WhatsApp and others). The app wins now,
+  unless you say website or browser.
+- "Open spotify and play drake" goes to the search inside Spotify, and "search for drake in spotify" no longer googles it.
+- "Open notes and search for milk" no longer searches the web.
+- "Switch to spotify", "open roblox studio", "open voice memos" and other installed apps are found.
+- A search is no longer sent before you finished saying it.
+
 ## 0.5.0 — 2026-12-24
 
 ### macOS

@@ -22,7 +22,7 @@ class Notifier(NSObject, protocols=[objc.protocolNamed("UNUserNotificationCenter
         return self
 
     @objc.python_method
-    def send(self, title: str, body: str, tag: str, otherwise) -> None:
+    def send(self, title: str, body: str, tag: str, otherwise, after_s: float = 0) -> None:
         """otherwise() runs on the main thread when the user does not want notifications."""
         def allowed(ok, error):
             if not ok:
@@ -33,7 +33,8 @@ class Notifier(NSObject, protocols=[objc.protocolNamed("UNUserNotificationCenter
             c.setBody_(body)
             c.setSound_(UN.UNNotificationSound.defaultSound())
             self.center.addNotificationRequest_withCompletionHandler_(
-                UN.UNNotificationRequest.requestWithIdentifier_content_trigger_(tag, c, None),
+                UN.UNNotificationRequest.requestWithIdentifier_content_trigger_(
+                    tag, c, UN.UNTimeIntervalNotificationTrigger.triggerWithTimeInterval_repeats_(after_s, False) if after_s else None),
                 lambda e: log.warning("notification failed: %s", e) if e else None)
         self.center.requestAuthorizationWithOptions_completionHandler_(
             UN.UNAuthorizationOptionAlert | UN.UNAuthorizationOptionSound, allowed)
@@ -41,12 +42,14 @@ class Notifier(NSObject, protocols=[objc.protocolNamed("UNUserNotificationCenter
     @objc.python_method
     def clear(self, tag: str) -> None:
         self.center.removeDeliveredNotificationsWithIdentifiers_([tag])
+        self.center.removePendingNotificationRequestsWithIdentifiers_([tag])
 
     def userNotificationCenter_willPresentNotification_withCompletionHandler_(self, center, note, done):
         done(_BANNER)
 
     def userNotificationCenter_didReceiveNotificationResponse_withCompletionHandler_(self, center, response, done):
-        if str(response.actionIdentifier()) == "com.apple.UNNotificationDefaultActionIdentifier":
+        if str(response.actionIdentifier()) == "com.apple.UNNotificationDefaultActionIdentifier" and \
+                str(response.notification().request().identifier()) == "update":
             AppHelper.callAfter(self.clicked)
         done()
 

@@ -19,6 +19,7 @@ import time
 from typing import Callable
 
 from .annotations import Annotation
+from .wording import casual
 
 _INT_OR_NULL = {"type": ["integer", "null"]}
 _STR_OR_NULL = {"type": ["string", "null"]}
@@ -45,7 +46,7 @@ GUIDE_TOOLS: list[dict] = [
     _fn("point_to", "GUIDE: point at something on the user's screen WITHOUT clicking it: an animated pointer and a "
         "pulsing ring around the target, with an optional short label bubble. Use for 'where is X' / 'show me X'.",
         {**_TARGET, "label": {"type": ["string", "null"], "description": "Optional short caption (<= 60 chars)"}, **_PIN}),
-    _fn("show_bubble", "GUIDE: show a large black rounded text bubble with white bold text (emoji OK) near a target or "
+    _fn("show_bubble", "GUIDE: show a large black rounded text bubble with white bold text (casual, lowercase, no emoji) near a target or "
         "at the top centre of the screen. Keep it under 90 characters.",
         {"text": {"type": "string"}, **_TARGET,
          "placement": {"type": "string", "enum": ["near", "center", "top"]}, **_PIN}),
@@ -98,7 +99,7 @@ def annotation_from_guide_call(name: str, args: dict, to_screen: ToScreen, eleme
     dur = 0.0 if pinned else float(timeout_s)
     if name == "point_to":
         pt, box = resolve_target(args, to_screen, element_box, box_at)
-        return Annotation("pointer", [pt], text=str(args.get("label") or "")[:80], duration=dur, pinned=pinned,
+        return Annotation("pointer", [pt], text=casual(str(args.get("label") or ""))[:80], duration=dur, pinned=pinned,
                           bounds=box, draw_ms=520)
     if name == "show_bubble":
         placement = args.get("placement") or "near"
@@ -108,7 +109,7 @@ def annotation_from_guide_call(name: str, args: dict, to_screen: ToScreen, eleme
                 pt, box = resolve_target(args, to_screen, element_box, box_at)
             except GuideError:
                 placement = "top"
-        return Annotation("bubble", [pt] if pt else [], text=str(args.get("text", ""))[:200], duration=dur,
+        return Annotation("bubble", [pt] if pt else [], text=casual(str(args.get("text", "")))[:200], duration=dur,
                           pinned=pinned, bounds=box, placement=placement, draw_ms=220)
     if name == "write_text":
         sx, sy = to_screen(args["x"], args["y"])

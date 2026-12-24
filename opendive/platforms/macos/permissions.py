@@ -47,6 +47,20 @@ def microphone(then) -> None:
         then(state == 3)
 
 
+def wait_for(ask, timeout: float = 90.0) -> bool:
+    """Run ask(done) and wait for the user's answer. Never call it on the main thread."""
+    import threading
+
+    answer, ready = [False], threading.Event()
+
+    def done(ok):
+        answer[0] = bool(ok)
+        ready.set()
+    ask(done)
+    ready.wait(timeout)
+    return answer[0]
+
+
 def request(key: str) -> None:
     """Show the system prompt (macOS shows each only once) and open the matching settings page."""
     if key == "screen":
@@ -71,7 +85,7 @@ def forget() -> None:
     Settings still look on but do nothing; without the old entries the prompts work again."""
     import subprocess
 
-    for service in ("ScreenCapture", "Accessibility", "Microphone"):
+    for service in ("ScreenCapture", "Accessibility", "Microphone", "SpeechRecognition", "Reminders", "AddressBook", "AppleEvents"):
         subprocess.run(["/usr/bin/tccutil", "reset", service, "org.opendive.OpenDive"], capture_output=True, timeout=10)
 
 

@@ -328,3 +328,126 @@ def test_the_daily_cap_stops_a_task_before_it_costs_anything(gcfg, capture, dry_
     e.spend_guard = NS(blocked=lambda: True, refusal=lambda: "Daily cap reached")
     res = run(e.run_task("x"))
     assert (res.status, res.summary) == ("refused", "Daily cap reached") and client.calls == []
+
+
+# ---------------------------------------------------------------- speed: fewer model calls, shorter waits
+
+def test_a_plain_click_with_one_match_needs_no_model(gcfg, dry_input):
+    e, client, _ = engine(gcfg, reacting(dry_input), dry_input)
+    res = run(e.run_task("please click the save button"))
+    assert (res.status, res.summary, client.calls) == ("done", "Clicked Save.", [])
+    assert dry_input.b.events.count(("button", 1, True)) == 1
+
+
+@pytest.mark.parametrize("task,extra", [
+    ("click save", UIElement(400, 300, 80, 24, "button", "Save", "atspi")),       # two of them
+    ("click save", UIElement(400, 300, 80, 24, "text", "Save", "ocr")),           # the same words somewhere else
+    ("click save as", None), ("click save and then close it", None), ("where is save", None), ("save it", None),
+    ("don't click save", None), ("click save twice", None),
+])
+def test_any_doubt_about_a_plain_click_goes_to_the_model(gcfg, dry_input, task, extra):
+    e, client, _ = engine(gcfg, reacting(dry_input), dry_input, reply(("finish", {"message": "ok"})),
+                          els=ELS + ([extra] if extra else []))
+    run(e.run_task(task))
+    assert len(client.calls) == 1 and ("button", 1, True) not in dry_input.b.events
+
+
+def test_text_read_from_pixels_is_never_clicked_without_the_model(gcfg, dry_input):
+    e, client, _ = engine(gcfg, reacting(dry_input), dry_input, reply(("finish", {"message": "ok"})),
+                          els=[UIElement(100, 100, 80, 24, "text", "Save", "ocr")])
+    run(e.run_task("click save"))
+    assert len(client.calls) == 1
+
+
+def test_a_plain_click_without_effect_is_not_called_done(gcfg, capture, dry_input):
+    e, client, _ = engine(gcfg, capture, dry_input, reply(("finish", {"message": "Nothing happened."})))
+    assert run(e.run_task("click save")).summary == "Nothing happened."
+    assert "Nothing visibly changed" in user_text(client.calls[0])
+
+
+def test_no_second_question_after_the_model_found_the_named_button(gcfg, dry_input):
+    els = [UIElement(100, 100, 80, 24, "button", "Save now", "atspi")]
+    e, client, _ = engine(gcfg, reacting(dry_input), dry_input, reply(("click", {"element": 1})), els=els)
+    assert run(e.run_task("click save")).summary == "Clicked Save now." and len(client.calls) == 1
+
+
+def test_a_click_on_something_else_is_checked(gcfg, dry_input):
+    """Opening a menu on the way to the button is not the button."""
+    e, client, _ = engine(gcfg, reacting(dry_input), dry_input, reply(("click", {"element": 2})),
+                          reply(("finish", {"message": "ok"})))
+    run(e.run_task("click export"))
+    assert len(client.calls) == 2
+
+
+class Page:
+    """A browser page for the loading checks: still loading until told otherwise."""
+
+    def __init__(self, content=True):
+        self.content, self.polls = content, 0
+
+    def loading(self):
+        self.polls += 1
+        return True
+
+    def page_has_content(self):
+        return self.content
+
+
+@pytest.mark.parametrize("old_page,content,early", [(False, True, True), (True, True, False), (False, False, False)])
+def test_a_page_is_used_before_its_last_advert_but_not_before_it_is_there(gcfg, capture, dry_input, old_page, content, early):
+    import time
+
+    from opendive.capture import ScreenCapture, StaticBackend
+    before = capture.grab_now()
+    c = capture if old_page else ScreenCapture(backend=StaticBackend(lambda: np.full((before.height, before.width, 3), 250,
+                                                                                    np.uint8)), fps=20)
+    e, _, _ = engine(gcfg, c, dry_input)
+    e.snapper = Page(content)
+    dry_input.wait = time.sleep
+    t = time.monotonic()
+    e._loaded_frame(1.5, before)
+    assert (time.monotonic() - t < 1.2) == early
+
+
+def test_text_is_not_read_again_when_nothing_moved(capture, monkeypatch):
+    from opendive import grounding
+
+    n = []
+    monkeypatch.setattr(grounding, "ocr_available", lambda: True)
+    monkeypatch.setattr(grounding, "detect_ocr", lambda *a, **k: n.append(1) or [UIElement(5, 5, 50, 20, "text", "hi", "ocr")])
+    g = grounding.Grounder(use_cv=False)
+    for _ in range(2):
+        es = g.get(capture.grab_now(), 5, need_full=True)
+        assert [x.name for x in es.elements] == ["hi"]
+    assert len(n) == 1
+
+
+def test_a_message_is_shown_before_it_is_sent(gcfg, capture, dry_input, monkeypatch):
+    from opendive import host
+
+    monkeypatch.setattr(host, "IS_MAC", True)
+    els = [UIElement(100, 100, 80, 24, "button", "Send", "atspi")]
+    ask = ("ask_to_send", {"to": "sam", "text": "hi"})
+    for yes, clicks in ((True, 1), (False, 0)):
+        dry_input.b.events.clear()
+        e, client, _ = engine(gcfg, capture, dry_input, reply(("click", {"element": 1})), reply(ask), reply(("click", {"element": 1})),
+                              reply(("finish", {"message": "sent"})), els=els)
+        asked = []
+
+        async def ask_user(q, *a):
+            asked.append(q)
+            return yes
+        e.ask_user = ask_user
+        res = run(e.run_task("message sam on discord saying hi"))
+        assert asked == ['send this to sam? "hi"'] and dry_input.b.events.count(("button", 1, True)) == clicks
+        assert res.summary == ("sent" if yes else "okay, i didn't send it.")
+
+
+def test_a_slow_model_is_mentioned_once(gcfg, capture, dry_input):
+    gcfg.gemini_elements_model = TWO
+    e, _, _ = engine(gcfg, capture, dry_input, *[reply(("finish", {"message": "ok."}))] * 3)
+    assert run(e.run_task("a")).summary == "ok."
+    e._took[TWO] = [4.0, 4.2, 5.0]
+    assert "use the faster model" in run(e.run_task("b")).summary
+    e._took[TWO] = [4.0, 4.2, 5.0]
+    assert run(e.run_task("c")).summary == "ok."

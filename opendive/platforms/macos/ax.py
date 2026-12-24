@@ -177,10 +177,10 @@ class MacAccessibilitySnapper:
         els = self.elements_near(px, py)
         return snap_point(px, py, els) if els else (px, py, None)
 
-    def loading(self) -> bool:
-        """Is the web page in the focused window still loading? (False when there is none.)"""
+    def _web_area(self):
+        """The web page in the focused window, or None."""
         if not self.available:
-            return False
+            return None
         f = self.frontmost()
         win = self._get(f[0], "AXFocusedWindow") if f else None
         queue, seen = deque([win] if win is not None else []), 0
@@ -188,8 +188,29 @@ class MacAccessibilitySnapper:
             el = queue.popleft()
             seen += 1
             if self._get(el, "AXRole") == "AXWebArea":
-                return self._get(el, "AXLoaded") is False or 0 < (self._get(el, "AXLoadingProgress") or 0) < 1
+                return el
             queue.extend(list(self._get(el, "AXChildren") or [])[:20])
+        return None
+
+    def loading(self) -> bool:
+        """Is the web page in the focused window still loading? (False when there is none.)"""
+        el = self._web_area()
+        return el is not None and (self._get(el, "AXLoaded") is False or
+                                   0 < (self._get(el, "AXLoadingProgress") or 0) < 1)
+
+    def page_has_content(self, enough: int = 12) -> bool:
+        """Does the page already show real text or links, not just a blank sheet or a spinner?"""
+        el = self._web_area()
+        queue, seen, found = deque([el] if el is not None else []), 0, 0
+        while queue and seen < 250:
+            el = queue.popleft()
+            seen += 1
+            if self._get(el, "AXRole") in ("AXLink", "AXStaticText", "AXButton", "AXTextField"):
+                found += 1
+                if found >= enough:
+                    return True
+                continue
+            queue.extend(list(self._get(el, "AXChildren") or [])[:60])
         return False
 
     def click_point(self, e) -> tuple[int, int]:
@@ -208,6 +229,12 @@ class MacAccessibilitySnapper:
                     return x, y
                 el = self._get(el, "AXParent")
         return e.center
+
+    def typing(self) -> bool:
+        """Does a text field have the keyboard?"""
+        f = self.frontmost() if self.available else None
+        foc = self._get(f[0], "AXFocusedUIElement") if f and f[1] != os.getpid() else None
+        return foc is not None and self._get(foc, "AXRole") in ("AXTextField", "AXTextArea", "AXComboBox", "AXSearchField")
 
     def describe(self) -> str:
         """One line about where the user is: app, window title and focused field."""

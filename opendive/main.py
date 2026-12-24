@@ -412,18 +412,57 @@ class Backend:
                                            speaker=self.speaker, runner=self.runner)
         self.session.on_command = self.handle_command
         self.session.on_idle = self.end_session
+        self.session.on_lost = (lambda e: self.call(self._voice_lost(e))) if host.IS_MAC else None
         try:
             await self.session.connect()
         except Exception as e:
             log.exception("could not start session")
+            await self._drop_session()
+            if not typed and await self._backup_voice(e):
+                return
             self.ui.toast(f"Could not connect: {str(e)[:120]}")
             self.ui.set_status(bus.PAUSED)
-            s, self.session = self.session, None
+            self.capture.sleep_when_idle = host.IS_MAC
+
+    async def _drop_session(self):
+        s, self.session = self.session, None
+        self.speaker = None
+        if s is not None:
             try:
                 await s.close()
             except Exception:
                 pass
-            self.capture.sleep_when_idle = host.IS_MAC
+
+    async def _voice_lost(self, err):
+        """The live voice stopped in the middle of a session."""
+        if self.live:
+            await self._drop_session()
+            if not await self._backup_voice(err):
+                self.ui.toast(f"Disconnected: {str(err)[:80]}")
+                self.ui.set_status(bus.READY)
+                self.capture.sleep_when_idle = True
+
+    async def _backup_voice(self, err) -> bool:
+        """Listen with the Mac's own speech recognition when the AI's voice is out of requests. True: handled."""
+        if not host.IS_MAC:
+            return False
+        from .platforms.macos.voice import LocalVoiceSession, is_lost
+
+        if not is_lost(err):
+            return False
+        self.session = LocalVoiceSession(self.cfg, self.engine, self.capture, self.ui, runner=self.runner)
+        self.session.on_command, self.session.on_idle = self.handle_command, self.end_session
+        self.ui.toast("the ai's voice is out of reach, so your mac is listening instead. quick commands still work")
+        try:
+            await self.session.connect()
+            log.info("listening with the Mac's own speech recognition")
+        except Exception as e:
+            log.warning("backup voice: %s", e)
+            await self._drop_session()
+            self.ui.toast(str(e)[:120])
+            self.ui.set_status(bus.READY)
+            self.capture.sleep_when_idle = True
+        return True
 
     def end_session(self):
         return self.call(self._end_session())
@@ -564,6 +603,8 @@ class Backend:
             return self.set_model(cmd.value)
         if cmd.kind == "speed":
             return self.set_speed(cmd.value)
+        if cmd.kind == "faster":
+            return self.set_model(Config().gemini_elements_model) if self.fast_elements else self.set_speed("fastest")
         return None
 
     def _load_cal(self, model: str | None = None):
