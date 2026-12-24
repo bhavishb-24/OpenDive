@@ -66,6 +66,15 @@ def request(key: str) -> None:
     open_pane(key)
 
 
+def forget() -> None:
+    """Take back OpenDive's own permissions. After an update that macOS sees as a different app the switches in System
+    Settings still look on but do nothing; without the old entries the prompts work again."""
+    import subprocess
+
+    for service in ("ScreenCapture", "Accessibility", "Microphone"):
+        subprocess.run(["/usr/bin/tccutil", "reset", service, "org.opendive.OpenDive"], capture_output=True, timeout=10)
+
+
 def open_pane(key: str) -> None:
     from AppKit import NSURL, NSWorkspace
 

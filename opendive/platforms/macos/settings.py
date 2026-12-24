@@ -7,12 +7,13 @@ from AppKit import (NSApplication, NSBackingStoreBuffered, NSMakeRect, NSSegment
                     NSWindowStyleMaskClosable, NSWindowStyleMaskFullSizeContentView, NSWindowStyleMaskTitled)
 from Foundation import NSObject, NSTimer
 
+from ... import __version__
 from ...config import has_key, persist_settings
 from . import permissions
 from .hotkeys import pretty
 from .ui import BG, DIM, KeyPicker, Panel, PermissionList, label, pill, put
 
-W, H, M = 600, 766, 40
+W, H, M = 600, 816, 40
 REPLIES = (("bubbles", "On screen"), ("voice", "Spoken"), ("both", "Both"))
 
 
@@ -61,8 +62,18 @@ class SettingsWindow(NSObject):
             ["Off"] * len(self._limits()), 0, self, "limitChanged:")
         self.limit.setAccessibilityLabel_("Daily limit")
         root.addSubview_(self.limit)
-        put(root, self.todo, M + 2, 712, cw - 196, 34)
-        put(root, self.restart, W - M - 190, 695, 190, 50)
+        put(root, label("Updates", 16, "bold"), M + 2, 704)
+        put(root, label(f"Version {__version__}", 12.5, color=DIM), M + 104, 707)
+        self.look = pill("Check now", lambda: app.open_updates(), "link", hint="Check for updates now")
+        put(root, self.look, M + 200, 704, 120, 22)
+        self.auto = NSSegmentedControl.segmentedControlWithLabels_trackingMode_target_action_(
+            ["Every day", "Off"], 0, self, "autoChanged:")
+        self.auto.setSelectedSegment_(0 if self.cfg.check_updates else 1)
+        self.auto.setAccessibilityLabel_("Look for updates")
+        size = self.auto.fittingSize()
+        put(root, self.auto, W - M - size.width, 703, size.width, size.height)
+        put(root, self.todo, M + 2, 762, cw - 196, 34)
+        put(root, self.restart, W - M - 190, 745, 190, 50)
         self.update()
         return self
 
@@ -74,6 +85,7 @@ class SettingsWindow(NSObject):
         need = changed or self.perms.needs_restart
         self._show_limit()
         self.restart.setHidden_(not need)
+        self.todo.setFrameSize_((W - 2 * M - (196 if need else 0), 34))
         self.restart.setEnabled_(has_key(self.cfg) and not self.keys.busy)
         self.restart.setNeedsDisplay_(True)
         self.todo.setStringValue_(
@@ -110,6 +122,10 @@ class SettingsWindow(NSObject):
         if self.app.backend is not None:
             self.app.backend.spend.set_caps(self.cfg.daily_spend_cap_usd, self.cfg.daily_token_cap)
         self._show_limit()
+
+    def autoChanged_(self, sender):
+        self.cfg.check_updates = sender.selectedSegment() == 0
+        persist_settings({"check_updates": self.cfg.check_updates})
 
     def replyChanged_(self, sender):
         value = REPLIES[sender.selectedSegment()][0]

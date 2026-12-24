@@ -21,7 +21,7 @@ simple stuff like opening apps, scrolling or changing the volume happens instant
 2. open it. the first time, macos says it can't check who made it, because we don't pay for an apple developer account. go to **system settings > privacy & security**, scroll down and click **open anyway**
 3. follow the setup. it takes about 3 minutes and you need a gemini key, which is free at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
 
-to update, download it again and replace the old one. macos will ask for the permissions again. to remove it, drag it to the trash.
+it tells you when there's a new version and updates itself with one click. still on 0.4.1? that one can't yet, so download it again once and allow the permissions again. to remove it, drag it to the trash.
 
 <details>
 <summary>intel mac, or rather build it yourself?</summary>
@@ -77,7 +77,7 @@ the normal tests need no key: `.venv/bin/python -m pytest -q`
 ## good to know
 
 - **your voice streams live, your screen goes out about once a second.** that's the most gemini takes, so it won't follow fast video.
-- **while it's listening, google gets your audio and your screen.** when it's not listening, nothing is sent unless you type a request. it stops by itself after 3 quiet minutes.
+- **while it's listening, google gets your audio and your screen.** when it's not listening, google gets nothing unless you type a request. once a day it asks github if there's a new version, you can turn that off in settings. it stops by itself after 3 quiet minutes.
 - **it really clicks.** it's told to only send, buy or delete things when you ask for exactly that, but it's an ai, so keep `esc esc` in mind.
 - **teach mode saves what you do** on your computer, including small pictures of your screen and what you type. it skips password fields. say "forget skill" and the name to delete one.
 - **there's a daily limit** so it can't run up a bill. change it in settings.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opendive"
-version = "0.4.1"
+version = "0.5.0"
 description = "Open-source real-time voice/text computer use for Ubuntu (X11 and Wayland) and macOS (OpenAI or Gemini)"
 readme = "README.md"
 license = {text = "GPL-3.0-only"}
@@ -20,7 +20,8 @@ dependencies = [
   "pyobjc-framework-Cocoa>=11; sys_platform == 'darwin'", "pyobjc-framework-Quartz>=11; sys_platform == 'darwin'",
   "pyobjc-framework-ApplicationServices>=11; sys_platform == 'darwin'",
   "pyobjc-framework-ScreenCaptureKit>=11; sys_platform == 'darwin'", "pyobjc-framework-Vision>=11; sys_platform == 'darwin'",
-  "pyobjc-framework-AVFoundation>=11; sys_platform == 'darwin'", "skia-python>=87.6; sys_platform == 'darwin'",
+  "pyobjc-framework-AVFoundation>=11; sys_platform == 'darwin'",
+  "pyobjc-framework-UserNotifications>=11; sys_platform == 'darwin'", "skia-python>=87.6; sys_platform == 'darwin'",
   "opencv-python-headless>=4.8; sys_platform == 'darwin'",
 ]
 

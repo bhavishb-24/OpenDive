@@ -255,6 +255,7 @@ class Config:
     daily_token_cap: int = 2_000_000    # same, in tokens, for Gemini without configured prices (0 = off)
     settings_theme: str = "system"      # settings app: system (GTK prefer-dark / XFCE theme) | light | dark
     palette_hotkey: str = "<Ctrl><Alt>p" if _MAC else "<Super>space"  # command palette (typed box); also in the tray menu
+    check_updates: bool = True          # Mac download: ask GitHub once a day for a new version
     live_plan: bool = True              # multi-step tasks show a tiny checklist under the pill
     teach_screenshot_interval_s: float = 2.0  # teach mode: periodic screenshots while recording
     wayland_input: str = "auto"         # Wayland: auto (RemoteDesktop portal, else uinput) | portal | uinput
@@ -565,6 +566,7 @@ overlay_idle_animation = true
 daily_spend_cap_usd = 2.00 # stop and refuse new tasks once today's spend reaches this (0 = off)
 settings_theme = "system"  # system | light | dark  (settings window)
 palette_hotkey = "{palette}"   # command palette
+check_updates = true       # mac download: ask github once a day for a new version
 live_plan = true           # checklist under the pill for multi-step tasks
 
 [gemini]

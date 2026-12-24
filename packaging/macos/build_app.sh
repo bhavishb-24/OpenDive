@@ -20,4 +20,4 @@ cp "$assets/opendive-512.png" "$set/icon_512x512.png"
 iconutil -c icns -o "$app/Contents/Resources/AppIcon.icns" "$set"
 rm -r "$work"
 # Ad-hoc signature: enough for a locally built app. Set CODESIGN_IDENTITY to sign with your own certificate.
-codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app"
+codesign --force --sign "${CODESIGN_IDENTITY:--}" ${CODESIGN_KEYCHAIN:+--keychain "$CODESIGN_KEYCHAIN"} "$app"

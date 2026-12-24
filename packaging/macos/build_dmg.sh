@@ -46,10 +46,13 @@ plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
 plutil -replace LSArchitecturePriority -json '["arm64"]' "$app/Contents/Info.plist"
 
 echo "==> Signing"
-# Without a Developer ID (CODESIGN_IDENTITY) this is an ad-hoc signature: macOS asks people to confirm the first start.
+# CODESIGN_IDENTITY names a certificate in the keychain (CODESIGN_KEYCHAIN: in that one). Every release has to use the
+# same one: it is how macOS keeps the permissions after an update and how the app knows an update is ours. Without it the
+# signature is ad hoc. Only a Developer ID also stops macOS from asking people to confirm the first start.
 id="${CODESIGN_IDENTITY:--}"
 opts=(--force --sign "$id")
-[ "$id" = "-" ] || opts+=(--options runtime --timestamp --entitlements packaging/macos/entitlements.plist)
+[ -z "${CODESIGN_KEYCHAIN:-}" ] || opts+=(--keychain "$CODESIGN_KEYCHAIN")
+case "$id" in "Developer ID"*) opts+=(--options runtime --timestamp --entitlements packaging/macos/entitlements.plist) ;; esac
 find "$python" -type f \( -name '*.so' -o -name '*.dylib' -o -name 'python3.12' \) -print0 | xargs -0 -P 8 -n 20 codesign "${opts[@]}" 2>/dev/null
 codesign "${opts[@]}" "$app"
 codesign --verify --deep --strict "$app"
@@ -59,6 +62,6 @@ ln -s /Applications "$work/image/Applications"
 dmg="$out/OpenDive-mac.dmg"
 rm -f "$dmg"
 hdiutil create -quiet -volname "OpenDive" -srcfolder "$work/image" -format ULMO -fs APFS "$dmg"
-[ "$id" = "-" ] || codesign --force --sign "$id" --timestamp "$dmg"
+case "$id" in "Developer ID"*) codesign --force --sign "$id" --timestamp "$dmg" ;; esac
 echo "$dmg  $(du -h "$dmg" | cut -f1 | tr -d ' ')  app $(du -sh "$app" | cut -f1 | tr -d ' ')"
 shasum -a 256 "$dmg"

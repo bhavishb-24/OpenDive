@@ -12,14 +12,15 @@ import threading
 from pathlib import Path
 
 import objc
-from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSBundle,
+from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSBezierPath, NSBundle, NSColor,
                     NSImage, NSMenu, NSMenuItem, NSStatusBar, NSVariableStatusItemLength)
-from Foundation import NSObject
+from Foundation import NSObject, NSTimer
 from PyObjCTools import AppHelper, MachSignals
 
 from ... import bus
+from ... import __version__
 from ...config import Config, config_dir, has_key, is_recommended, model_label
-from . import permissions
+from . import notify, permissions, updates
 from .hotkeys import MacHotkeys, pretty
 
 log = logging.getLogger("opendive.macos")
@@ -120,13 +121,21 @@ def _edit_menu() -> None:
     NSApplication.sharedApplication().setMainMenu_(bar)
 
 
-def _status_image():
+def _status_image(dot: bool = False):
     for p in (NSBundle.mainBundle().pathForResource_ofType_("menubar", "png"),
               Path(__file__).resolve().parents[3] / "assets/opendive-64.png"):
         if p and Path(str(p)).exists():
             img = NSImage.alloc().initWithContentsOfFile_(str(p))
             img.setSize_((18, 18))
-            return img
+            if not dot:
+                return img
+            both = NSImage.alloc().initWithSize_((21, 18))
+            both.lockFocus()
+            img.drawInRect_(((0, 0), (18, 18)))
+            NSColor.systemRedColor().setFill()
+            NSBezierPath.bezierPathWithOvalInRect_(((13, 10), (8, 8))).fill()
+            both.unlockFocus()
+            return both
     return None
 
 
@@ -140,15 +149,18 @@ class App(NSObject):
         self.setup_only = setup_only or not (ready(cfg) or dry_run and has_key(cfg)) or first_run and not dry_run
         self.calibrate_only = calibrate
         self.backend = self.ui = self.hotkeys = self.settings = self.board = None
+        self.updates = self.update_window = self.notifier = None
 
     def applicationDidFinishLaunching_(self, note):
         try:
             self._status_item()
             _edit_menu()
+            self._updates()
             if self.setup_only:
                 self.open_settings()
             else:
                 self._start()
+            self._after_update()
         except Exception:
             log.exception("startup failed")
             raise
@@ -162,6 +174,75 @@ class App(NSObject):
             self.hotkeys.stop()
         if self.backend is not None:
             self.backend.shutdown()
+
+    # ------------------------------------------------------------------ updates
+    @objc.python_method
+    def _updates(self):
+        app = bundle_path()
+        self.updates = updates.Updater(app, self._update_changed, AppHelper.callAfter)
+        self.updated = self.updates.after_start()
+        before = self.updates.memory.read().get("ran")
+        self.updates.memory.write(ran=__version__)
+        if app and before != __version__ and self.cfg.settings_first_run_done and not all(map(permissions.granted, REQUIRED)):
+            permissions.forget()
+        if self.dry_run or not app:
+            return
+        self.notifier = notify.make(self.open_updates)
+        self.update_timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            1800, self, "lookForUpdates:", None, True)
+        AppHelper.callLater(15, self.lookForUpdates_, None)
+
+    def lookForUpdates_(self, timer):
+        seen = self.update_window is not None and self.update_window.win.isVisible()
+        if self.cfg.check_updates and self.updates.due() and not seen:
+            self.updates.check()
+
+    @objc.python_method
+    def _after_update(self):
+        if self.updated == "updated" and self.ui is not None:
+            self.ui.toast(f"Updated to {__version__}")
+        elif self.updated == "failed":
+            self.updates.error = "macOS didn't let me replace the app. You still have the old version, and it works."
+            self.updates.state = "error"
+            self._update_view().show()
+
+    @objc.python_method
+    def _update_view(self):
+        if self.update_window is None:
+            from .update_window import UpdateWindow
+
+            self.update_window = UpdateWindow.alloc().init().build(self.updates)
+        return self.update_window
+
+    @objc.python_method
+    def open_updates(self):
+        self._update_view().show()
+
+    @objc.python_method
+    def _update_changed(self):
+        u = self.updates
+        if u.state == "available" and u.news() and not (self.update_window and self.update_window.win.isVisible()):
+            title = f"OpenDive {u.release.version} is here"
+
+            def pill():
+                if self.ui is not None:
+                    self.ui.toast(title + " · right click me to update")
+            if self.notifier is not None:
+                self.notifier.send(title, u.release.notes[0] if u.release.notes else "Click to see what's new.", "update", pill)
+            else:
+                pill()
+        self._badge(u.release is not None)
+        if self.update_window is not None:
+            self.update_window.refresh()
+        if u.state == "ready":
+            AppHelper.callLater(1.2, NSApplication.sharedApplication().terminate_, None)
+
+    @objc.python_method
+    def _badge(self, on: bool):
+        img = _status_image(on)
+        if img is not None:
+            self.item.button().setImage_(img)
+        self.item.button().setAccessibilityLabel_("OpenDive, update available" if on else "OpenDive")
 
     # ------------------------------------------------------------------ running
     @objc.python_method
@@ -289,6 +370,10 @@ class App(NSObject):
     @objc.python_method
     def _fill_menu(self, m):
         b = self.backend
+        new = self.updates.release if self.updates is not None else None
+        if new is not None:
+            _add(m, f"Update to {new.version}…", self.open_updates)
+            m.addItem_(NSMenuItem.separatorItem())
         if b is not None:
             if not self.text_only:
                 _add(m, f"{'Stop listening' if b.live else 'Listen'}  {pretty(self.cfg.hotkey)}", self.toggle_listening)
@@ -307,6 +392,8 @@ class App(NSObject):
                 m.addItem_(NSMenuItem.separatorItem())
                 _add(m, "Calibrate clicks", self.calibrate)
             m.addItem_(NSMenuItem.separatorItem())
+        if new is None and self.updates is not None:
+            _add(m, "Check for updates…", self.open_updates)
         _add(m, "Settings…", self.open_settings)
         _add(m, "Quit OpenDive", lambda: NSApplication.sharedApplication().terminate_(None))
 

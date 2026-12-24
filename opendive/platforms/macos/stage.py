@@ -171,6 +171,11 @@ class Stage(Panel):
         self._speech(self.words, w / 2, h * 0.70, w - 48, self.said)
 
     @objc.python_method
+    def scene_update(self, w, h, t):
+        self._mascot(w / 2, h * 0.39, 68)
+        self._speech(self.words, w / 2, h * 0.76, w - 48, self.said)
+
+    @objc.python_method
     def scene_allow(self, w, h, t):
         """A little System Settings: shows which switch to look for, and flips along with the real ones."""
         x, y, cw, ch = 30, 54, w - 60, 232

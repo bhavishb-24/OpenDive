@@ -43,6 +43,7 @@ int main(int argc, char **argv) {
         /* the signature covers every file in the app, so nothing may be written into it; and no other Python's settings */
         setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
         setenv("PYTHONNOUSERSITE", "1", 1);
+        setenv("PYTHONSAFEPATH", "1", 1);              /* never load code from the folder it was started in */
         unsetenv("PYTHONHOME");
         unsetenv("PYTHONPATH");
     } else {

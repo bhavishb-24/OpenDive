@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — 2026-12-24
+
+### macOS
+- Updates like in an app store: OpenDive asks GitHub once a day, sends one notification per new version, puts a dot on the
+  menu bar icon, and installs with one click. The download is checked (SHA-256, signature, version, does it start) before
+  it replaces anything, and the old version stays if a step fails. `check_updates = false` or Settings turns it off.
+- `build_dmg.sh` can sign with a self-made certificate, which lets macOS keep the permissions after an update.
+- The app no longer loads Python code from the folder it was started in.
+
 ## 0.4.1 — 2026-12-24
 
 ### macOS
