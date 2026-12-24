@@ -68,7 +68,7 @@ def test_terra_default_is_v01_path_no_marks(cfg, capture, dry_input):
     call = client.responses.calls[0]
     names = [t.get("name") for t in call["tools"]]
     assert "click_element" not in names and GUIDE_TOOL_NAMES <= set(names)
-    assert call["instructions"] == BACKEND_PROMPT
+    assert call["instructions"].startswith(BACKEND_PROMPT)
     assert "Marks:" not in call["input"][0]["content"][0]["text"]
     assert g.submitted == []                      # grounding not even computed for terra
 

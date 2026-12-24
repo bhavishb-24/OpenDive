@@ -808,7 +808,16 @@ class OverlayUi(bus.NullUi):
             pass
         return self._scale_cache
 
+    sticky = None
+
+    def set_sticky_status(self, status):
+        self.sticky = status
+        self.set_status(status or bus.LISTENING)
+
     def set_status(self, status):
+        if self.sticky and status != bus.PAUSED:
+            status = self.sticky                 # v0.4: "Recording…" stays up while you demonstrate
+
         def f():
             self.o.status = status
             if self.o.scene is not None:
@@ -868,7 +877,7 @@ class OverlayUi(bus.NullUi):
                 self.o.ripples.append((now, x, y))
                 if self.o.scene is not None:
                     self.o.scene.ripples.append((now, x / s, y / s))
-            if self.o.status not in (bus.CONFIRM,):
+            if self.o.status not in (bus.CONFIRM,) and not self.sticky:
                 self.o.status = bus.WORKING
                 if self.o.scene is not None:
                     self.o.scene.set_status(bus.WORKING, now)
@@ -899,6 +908,28 @@ class OverlayUi(bus.NullUi):
                 self.o.toast_text = text
                 self.o.toast_until = time.monotonic() + min(12.0, 2.6 + 0.055 * len(text))
         self._idle(f)
+
+    def set_plan(self, plan):
+        """v0.4 live plan under the pill (None collapses it). Copied here: the engine keeps mutating its plan."""
+        import copy
+
+        plan = copy.deepcopy(plan)
+
+        def f():
+            sc = self.o.scene
+            if sc is None:
+                return
+            now = time.monotonic()
+            sc.set_plan(plan, now)
+            if sc.plan_close_at != float("inf"):      # wake the frame loop for the collapse even at 0 idle fps
+                self.GLib.timeout_add(int((sc.plan_close_at - now) * 1000) + 20, lambda: (self.o.kick(), False)[1])
+        self._idle(f)
+
+    palette_opener = None              # set by main.run_gui (command palette lives in palette.py)
+
+    def open_palette(self):
+        if self.palette_opener is not None:
+            self._idle(self.palette_opener)
 
     def set_level(self, level):
         self.o.level = 0.8 * self.o.level + 0.2 * float(level)

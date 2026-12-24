@@ -29,6 +29,7 @@ from .capture import (Frame, ModelImage, ScreenCapture, crop_native, data_url, e
 from .commands import classify_intent
 from .config import Config, action_prices, grounding_mode
 from .costs import CostMeter
+from .plan import PLAN_PROMPT, PLAN_TOOL, Plan
 from .guide import GUIDE_TOOL_NAMES, GUIDE_TOOLS, GuideError, annotation_from_guide_call
 from .geometry import Calibration, CoordinateMapper
 from .input import Cancelled, InputController
@@ -124,7 +125,7 @@ _BLOCKED_IN_GUIDE = {"click", "double_click", "drag", "type", "keypress"}
 
 @dataclass
 class TaskResult:
-    status: str            # done | cancelled | failed | needs_input | denied
+    status: str            # done | cancelled | failed | needs_input | denied | refused (v0.4 spend cap)
     summary: str
     steps: int = 0
     seconds: float = 0.0
@@ -204,6 +205,12 @@ class ActionEngine:
         """Run one task. confirm_clicks (early-started tasks): never click before the target area is confirmed
         unchanged in the current frame vs. the screenshot the model saw."""
         self._task = asyncio.current_task()
+        guard = getattr(self, "spend_guard", None)
+        if guard is not None and guard.blocked():
+            msg = guard.refusal()
+            self.ui.toast(msg)
+            return TaskResult("refused", msg)
+        self.plan = None
         self.inp.cancel_event.clear()
         self.inp.release_all()
         self.busy = True
@@ -212,6 +219,7 @@ class ActionEngine:
         if hasattr(self.capture, "set_active"):
             self.capture.set_active(True)
         t0 = time.monotonic()
+        res = None
         try:
             res = await asyncio.wait_for(self._loop(task, context, progress), timeout=self.cfg.max_task_seconds)
         except asyncio.TimeoutError:
@@ -225,6 +233,7 @@ class ActionEngine:
             res = TaskResult("failed", f"Something went wrong: {str(e)[:160]}")
         finally:
             self.busy = False
+            self._end_plan(res.status if res is not None else "cancelled")
             self._confirm_clicks = False
             self._task_cursor(False)
             if hasattr(self.capture, "set_active"):
@@ -232,6 +241,24 @@ class ActionEngine:
             self.ui.set_status(bus.LISTENING)
         res.seconds = time.monotonic() - t0
         return res
+
+    # ------------------------------------------------------------------ live plan (v0.4)
+    plan: Plan | None = None
+    spend_guard = None
+
+    def set_plan(self, plan: Plan | None) -> str:
+        self.plan = plan
+        setp = getattr(self.ui, "set_plan", None)
+        if setp is not None:
+            setp(plan if (plan is not None and plan.visible) else None)
+        return "ok"
+
+    def _end_plan(self, status: str) -> None:
+        if self.plan is None:
+            return
+        self.plan.finish(status if status in ("done", "failed") else "cancelled")
+        self.set_plan(self.plan)                   # final ticks; the overlay collapses it after a moment
+        self.plan = None
 
     def _task_cursor(self, on: bool) -> None:
         """OpenDive's own cursor: fades in while a task runs, out when it ends (overlay + MPX pointer)."""
@@ -282,6 +309,8 @@ class ActionEngine:
         tools = [{"type": "computer"}, *ANNOTATION_TOOLS, *GUIDE_TOOLS]
         if mode == "marks":
             tools.append(CLICK_ELEMENT_TOOL)
+        if getattr(self.cfg, "live_plan", True):
+            tools.append(PLAN_TOOL)                  # v0.4: last, so earlier cached prefixes stay identical
         p = action_prices(self.cfg, model)
         if hasattr(self.costs, "set_prices"):
             self.costs.set_prices(*p)
@@ -291,7 +320,7 @@ class ActionEngine:
         p = self.cfg.profile
         kw: dict[str, Any] = {
             "model": ctx.model if ctx else self.cfg.action_model,
-            "instructions": BACKEND_PROMPT,
+            "instructions": BACKEND_PROMPT + (PLAN_PROMPT if getattr(self.cfg, "live_plan", True) else ""),
             "tools": ctx.tools if ctx else [{"type": "computer"}, *ANNOTATION_TOOLS, *GUIDE_TOOLS],
             "reasoning": {"effort": p.reasoning_effort},
             "parallel_tool_calls": True,
@@ -606,6 +635,8 @@ class ActionEngine:
             self.ui.redraw()
         elif name == "click_element":
             out = await self._click_element(args, st, ctx)
+        elif name == "update_plan":
+            out = self.set_plan(Plan.from_args(args))
         else:
             out = f"error: unknown tool {name}"
         st.calls_out.append({"type": "function_call_output", "call_id": item.get("call_id"), "output": out})

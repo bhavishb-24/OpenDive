@@ -13,6 +13,7 @@ replaces it.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import re
 import time
@@ -222,6 +223,9 @@ class IntentRunner:
         self._group_results: dict[int, list[str]] = {}
         self.progress: ProgressCb | None = None
         self.metrics: list[dict] = []
+        # v0.4: local commands (teach mode "watch me" / "do <skill>") checked before fast-path and the model;
+        # returns None (not ours), a reply string, or an awaitable resolving to (status, summary)
+        self.intercept = None
 
     # -- groups (one utterance / one delegation)
     def new_group(self) -> int:
@@ -301,7 +305,16 @@ class IntentRunner:
             self._current = it
             it.status = "running"
             try:
-                if it.fast is not None:
+                handled = self.intercept(it.text) if self.intercept is not None else None
+                if handled is not None:
+                    if inspect.isawaitable(handled):
+                        st, summary = await handled
+                    else:
+                        st, summary = "done", str(handled)
+                        if self.ui is not None and summary:
+                            self.ui.toast(summary)
+                    it.status, it.summary = ("done" if st in ("done", "needs_input") else st), summary
+                elif it.fast is not None:
                     t0 = time.monotonic()
                     label = await asyncio.to_thread(self.fast.execute, it.fast)
                     it.started_ms = (t0 - it.created) * 1000

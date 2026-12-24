@@ -96,11 +96,12 @@ class ModelInfo:
     price_out: float          # USD per 1M output tokens
     grounding: str            # default for grounding = "auto": off | snap | marks
     note: str = ""
+    recommended: bool = False  # v0.4: "Recommended" badge in the model pickers
 
 
 KNOWN_MODELS: dict[str, ModelInfo] = {
     "gpt-6.1-terra": ModelInfo("gpt-6.1-terra", "Terra", 1.00, 0.05, 5.00, "off",
-                               "precise computer use (default); v0.1 behaviour, no marks"),
+                               "precise computer use (default); v0.1 behaviour, no marks", recommended=True),
     "gpt-6-luna": ModelInfo("gpt-6-luna", "Luna", 0.10, 0.01, 0.50, "marks",
                             "10x cheaper; set-of-marks grounding + snapping keep clicks accurate"),
 }
@@ -115,6 +116,21 @@ def model_info(name: str) -> ModelInfo | None:
 def model_label(name: str) -> str:
     mi = model_info(name)
     return mi.label if mi else name
+
+
+RECOMMENDED_MODEL = "gpt-6.1-terra"
+
+
+def is_recommended(name: str) -> bool:
+    mi = model_info(name)
+    return bool(mi and mi.recommended)
+
+
+def picker_label(name: str) -> str:
+    """Model label for menus / pickers: 'Terra  (gpt-6.1-terra)  · Recommended'."""
+    mi = model_info(name)
+    base = f"{mi.label}  ({name})" if mi else name
+    return base + ("  · Recommended" if is_recommended(name) else "")
 
 
 @dataclass
@@ -220,6 +236,16 @@ class Config:
     capture_damage: bool = True         # XDamage-driven capture: no grabs while nothing on screen changes
     overlay_idle_animation: bool = True  # breathing orb while idle (cached sprites); false = 0 fps when idle
     settings_first_run_done: bool = False
+
+    # --- v0.4 ------------------------------------------------------------------------
+    daily_spend_cap_usd: float = 2.00   # stop + refuse new tasks once today's spend reaches this (0 = off)
+    daily_token_cap: int = 2_000_000    # same, in tokens, for Gemini without configured prices (0 = off)
+    settings_theme: str = "system"      # settings app: system (GTK prefer-dark / XFCE theme) | light | dark
+    palette_hotkey: str = "<Super>space"  # command palette (typed box); also in the tray menu
+    live_plan: bool = True              # multi-step tasks show a tiny checklist under the pill
+    teach_screenshot_interval_s: float = 2.0  # teach mode: periodic screenshots while recording
+    wayland_input: str = "auto"         # Wayland: auto (RemoteDesktop portal, else uinput) | portal | uinput
+    wayland_overlay: str = "auto"       # Wayland: auto (layer-shell, else XWayland) | layer-shell | xwayland
 
     debug: bool = False
 
@@ -338,6 +364,10 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
     if cfg.provider not in PROVIDERS:
         warnings.append(f"unknown provider {cfg.provider!r}; using openai")
         cfg.provider = "openai"
+    if cfg.settings_theme not in ("system", "light", "dark"):
+        cfg.settings_theme = "system"
+    if cfg.daily_spend_cap_usd < 0:
+        cfg.daily_spend_cap_usd = 0.0
     if cfg.cursor_mode not in CURSOR_MODES:
         cfg.cursor_mode = "snapback"
     if cfg.action_model and cfg.action_model not in cfg.models:
@@ -448,10 +478,12 @@ def persist_settings(updates: dict[str, Any], path: Path | None = None, table: s
 V03_NEW_KEYS = ("provider", "early_start", "fast_path", "warm_connections", "precompute_marks", "cursor_mode",
                 "video_encoder", "video_on_change", "capture_damage", "overlay_idle_animation", "gemini_live_model",
                 "gemini_action_model")
+V04_NEW_KEYS = ("daily_spend_cap_usd", "settings_theme", "palette_hotkey", "live_plan")
+THEMES = ("system", "light", "dark")
 
 
 def migrate_config(path: Path | None = None) -> list[str]:
-    """Upgrade helper (install.sh): add the v0.3 keys that are missing, with their defaults.
+    """Upgrade helper (install.sh): add the v0.3 / v0.4 keys that are missing, with their defaults.
 
     Never changes a value that is already in the file and never touches comments or other tables.
     Returns the keys that were added."""
@@ -465,7 +497,7 @@ def migrate_config(path: Path | None = None) -> list[str]:
     have = set(raw.get("opendive", {}) if isinstance(raw.get("opendive"), dict) else {})
     have |= {k for k, v in raw.items() if not isinstance(v, dict)}
     defaults = Config()
-    missing = {k: getattr(defaults, k) for k in V03_NEW_KEYS if k not in have}
+    missing = {k: getattr(defaults, k) for k in (*V03_NEW_KEYS, *V04_NEW_KEYS) if k not in have}
     if missing:
         persist_settings(missing, p)
     return list(missing)
@@ -508,6 +540,11 @@ video_encoder = "auto"     # auto (Intel VAAPI if available) | vaapi | software
 video_on_change = true
 capture_damage = true
 overlay_idle_animation = true
+# --- v0.4 ---
+daily_spend_cap_usd = 2.00 # stop and refuse new tasks once today's spend reaches this (0 = off)
+settings_theme = "system"  # system | light | dark  (settings window)
+palette_hotkey = "<Super>space"   # command palette
+live_plan = true           # checklist under the pill for multi-step tasks
 
 [gemini]
 api_key = ""               # or export GEMINI_API_KEY=...

@@ -32,6 +32,7 @@ from .engine import (BACKEND_PROMPT, CLICK_ELEMENT_TOOL, REFINE_PROMPT, ActionEn
                      _StepState, _TaskCtx)
 from .geometry import CoordinateMapper
 from .guide import GUIDE_TOOLS
+from .plan import PLAN_PROMPT, PLAN_TOOL
 from .live import LIVE_INSTRUCTIONS, LiveSession
 from .safety import Risk
 
@@ -106,6 +107,8 @@ class GeminiActionEngine(ActionEngine):
             mode = "off"
         intent = classify_intent(task) if self.cfg.guide_enforce else "act"
         tools = [*ANNOTATION_TOOLS, *GUIDE_TOOLS] + ([CLICK_ELEMENT_TOOL] if mode == "marks" else [])
+        if getattr(self.cfg, "live_plan", True):
+            tools.append(PLAN_TOOL)
         return _TaskCtx(model, mode, intent, tools)
 
     def _gen_config(self, ctx: _TaskCtx, effort: str | None = None):
@@ -113,7 +116,7 @@ class GeminiActionEngine(ActionEngine):
 
         tools = [types.Tool(computer_use=types.ComputerUse(environment=types.Environment.ENVIRONMENT_DESKTOP)),
                  types.Tool(function_declarations=[_decl(t) for t in ctx.tools])]
-        kw: dict = {"system_instruction": GEMINI_PROMPT, "tools": tools,
+        kw: dict = {"system_instruction": GEMINI_PROMPT + (PLAN_PROMPT if getattr(self.cfg, "live_plan", True) else ""), "tools": tools,
                     "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True)}
         lvl = effort or ("minimal" if self.cfg.speed == "fastest" else "low")
         kw["thinking_config"] = types.ThinkingConfig(thinking_level=lvl)
@@ -302,7 +305,7 @@ class GeminiActionEngine(ActionEngine):
             else:
                 st.stop = TaskResult("denied", "Okay, I won't do that.")
                 return {"status": "denied by user"}
-        if name in {t["name"] for t in (*ANNOTATION_TOOLS, *GUIDE_TOOLS, CLICK_ELEMENT_TOOL)}:
+        if name in {t["name"] for t in (*ANNOTATION_TOOLS, *GUIDE_TOOLS, CLICK_ELEMENT_TOOL, PLAN_TOOL)}:
             item = {"type": "function_call", "name": name, "arguments": json.dumps(_denorm_tool_args(args, st, self)),
                     "call_id": call.id}
             before = len(st.calls_out)
