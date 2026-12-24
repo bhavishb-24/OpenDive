@@ -76,7 +76,8 @@ class TrayIcon:
         self.loop, self.on_click, self.on_menu = loop, on_click, on_menu
         self.hicon = None
         if icon is not None:
-            self.hicon = w.user32.LoadImageW(None, str(icon), w.IMAGE_ICON, 0, 0, w.LR_LOADFROMFILE | w.LR_DEFAULTSIZE)
+            n = w.user32.GetSystemMetrics(49)                    # SM_CXSMICON: the drawing made for this size, not a shrunk one
+            self.hicon = w.user32.LoadImageW(None, str(icon), w.IMAGE_ICON, n, n, w.LR_LOADFROMFILE)
         if not self.hicon:
             self.hicon = w.user32.LoadIconW(None, w.IDI_APPLICATION)
         self.tip = "OpenDive"

@@ -22,6 +22,8 @@ Settings → Help → Run check.
 | `planner.py` | Routines and reminders (`planner.json`). |
 | `files.py` | Finds files (Windows Search, else the usual folders) and opens documents, never programs. |
 | `desktop.py` | Work without clicking: windows, clipboard, reading and writing documents, web pages, PowerShell, speech. |
+| `app_icon.py`, `shortcuts.py` | Draws `opendive.ico`; desktop, Start menu and taskbar shortcuts. |
+| `theme.py` | Dark colours of the window. |
 | `speech.py` | The microphone in voice mode, volume, and hints about languages and names. |
 | `dictation.py` | "Lowest cost": records one request until you pause and has it transcribed. |
 | `spend.py` | Estimated cost per day (`spending.json`) and the daily limit. |

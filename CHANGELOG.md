@@ -35,6 +35,9 @@
 - Works without clicking: reads PDF, Word, Excel, PowerPoint and text files, writes new documents, reads web pages, looks things
   up on the web, uses the clipboard, arranges windows, opens Windows settings pages. A PowerShell command is shown in full and
   runs only after a click on Yes. "Remember that ..." keeps a note (window → Privacy).
+- **New app icon** that is visible on every wallpaper and drawn for each size. Shortcuts keep it when the program folder moves,
+  are repaired at start, and OpenDive can be pinned to the taskbar.
+- **Dark mode** for the window, like Windows or chosen under General.
 - **Hears better.** The microphone uses the voice mode of Windows (its noise and echo filters), a quiet one is turned up, and
   "Lowest cost" cuts silence and filters the recording properly. OpenAI is told the languages set up in Windows and names you
   are likely to say. Window → Voice: language, how long you may pause, your own list of names, and a Test that shows what was

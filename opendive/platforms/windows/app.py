@@ -18,7 +18,16 @@ QUIET = "Your microphone is very quiet. Turn it up in the Windows sound settings
 SEARCH_USD = 0.01                                  # per web search, on top of the tokens
 
 # config keys that can change while OpenDive runs; anything else restarts it (takes about two seconds)
-LIVE_KEYS = {"close_to_tray", "daily_limit_usd", "allow_commands", "speech_pause", "speech_language", "speech_words", "mic_cleanup", "input_device", "private_apps", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
+LIVE_KEYS = {"close_to_tray", "settings_theme", "daily_limit_usd", "allow_commands", "speech_pause", "speech_language", "speech_words", "mic_cleanup", "input_device", "private_apps", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
+
+
+def _shortcuts() -> None:
+    from . import shortcuts
+
+    try:
+        shortcuts.refresh()
+    except Exception as e:
+        log.warning("shortcuts: %s", e)
 
 
 def icon_path() -> Path | None:
@@ -601,6 +610,7 @@ def run_gui(cfg: Config, text_only: bool, dry_run: bool, calibrate_only: bool = 
 
     log.info("OpenDive for Windows, version %s", process.VERSION)
     process.adopt_autostart()
+    threading.Thread(target=_shortcuts, daemon=True, name="shortcuts").start()
     cfg = apply_cost_mode(cfg)
     restarted = ENV in os.environ                 # the window is still open and waits for us
     resume = os.environ.pop("OPENDIVE_RESUME", "") == "1"

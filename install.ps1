@@ -78,6 +78,7 @@ if ($Uninstall) {
     Stop-OpenDive
     Get-ShortcutPaths | Where-Object { Test-Path $_ } | ForEach-Object { Remove-Item $_ }
     Remove-ItemProperty -Path $RunKey -Name "OpenDive" -ErrorAction SilentlyContinue
+    Get-ChildItem (Join-Path $env:LOCALAPPDATA "OpenDive") -Filter "OpenDive-*.ico" -ErrorAction SilentlyContinue | Remove-Item
     if (Test-Path $Venv) { Remove-Item $Venv -Recurse -Force }
     Write-Host "Done. Your settings and API key are still in $env:APPDATA\opendive; delete that folder to remove them too."
     exit 0
@@ -115,27 +116,13 @@ try {
     Invoke-Native $VenvPython @("-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--upgrade", "--editable", "$App[all]") "The components could not be installed"
 
     Say "Adding shortcuts"
-    $shell = New-Object -ComObject WScript.Shell
-    foreach ($path in Get-ShortcutPaths) {
-        $s = $shell.CreateShortcut($path)
-        $s.TargetPath = $VenvPythonW
-        $s.Arguments = "-m opendive"
-        $s.WorkingDirectory = $App
-        $s.IconLocation = Join-Path $App "opendive\platforms\windows\opendive.ico"
-        $s.Description = "Your computer, by voice"
-        $s.Save()
-    }
-    # Pinned to the taskbar or started with Windows from an older folder: use this copy from now on
-    $pinned = Join-Path $env:APPDATA "Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
-    foreach ($file in Get-ChildItem $pinned -Filter "*.lnk" -ErrorAction SilentlyContinue) {
-        $s = $shell.CreateShortcut($file.FullName)
-        if ($s.Arguments -like "-m opendive*" -and $s.TargetPath -ne $VenvPythonW) {
-            $s.TargetPath = $VenvPythonW
-            $s.WorkingDirectory = $App
-            $s.IconLocation = Join-Path $App "opendive\platforms\windows\opendive.ico"
-            $s.Save()
-        }
-    }
+    try {                                                       # from $App: Python finds the program there
+        Push-Location $App
+        Invoke-Native $VenvPython @("-m", "opendive.platforms.windows.shortcuts") "The shortcuts could not be added"
+    } catch {
+        Write-Host "    $($_.Exception.Message). Start OpenDive with: `"$VenvPythonW`" -m opendive" -ForegroundColor Yellow
+    } finally { Pop-Location }
+    # Started with Windows from an older folder: use this copy from now on
     if ($Autostart -or (Get-ItemProperty -Path $RunKey -Name "OpenDive" -ErrorAction SilentlyContinue)) {
         Set-ItemProperty -Path $RunKey -Name "OpenDive" -Value "`"$VenvPythonW`" -m opendive --background"
     }

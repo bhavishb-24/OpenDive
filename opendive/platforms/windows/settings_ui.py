@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QFrame,
 from ... import __version__
 from ...config import model_label
 from ...settings_app import FONT_DIR, Store, validate_key
+from . import theme
 from .hotkeys import accel_to_win, pretty_accel
 
 log = logging.getLogger("opendive.settings")
@@ -49,7 +50,7 @@ QLabel#kbd { font-size: 15px; font-weight: 600; background: #FFFFFF; border: 1px
              border-radius: 8px; padding: 7px 13px; }
 QLabel#example { font-size: 14px; background: #FFFFFF; border: 1px solid #E7E5E3; border-radius: 14px; padding: 9px 16px; }
 QFrame#card { background: #FFFFFF; border: 1px solid #E7E5E3; border-radius: 14px; }
-QFrame#line { background: #ECEAE8; min-height: 1px; max-height: 1px; border: none; margin-left: 18px; }
+QFrame#line { background: #ECEAE9; min-height: 1px; max-height: 1px; border: none; margin-left: 18px; }
 QPushButton { font-size: 13px; font-weight: 600; background: #FFFFFF; border: 1px solid #D4D2D0; border-radius: 9px;
               padding: 7px 15px; }
 QPushButton:hover { background: #F2F1F0; }
@@ -77,7 +78,11 @@ QListWidget { background: transparent; border: none; font-size: 14px; padding: 1
 QListWidget::item { border-radius: 8px; padding: 9px 12px; margin: 1px 0; }
 QListWidget::item:hover { background: #E2E0DE; }
 QListWidget::item:selected { background: #1D1D1F; color: #FFFFFF; }
-QPlainTextEdit { background: #1D1D1F; color: #EDEDED; border-radius: 10px; padding: 8px; font-family: Consolas, monospace; font-size: 12px; }
+QScrollBar:vertical { background: transparent; width: 12px; margin: 0; }
+QScrollBar::handle:vertical { background: #C9C7C5; border-radius: 3px; min-height: 36px; margin: 3px; }
+QScrollBar::handle:vertical:hover { background: #A5A5AA; }
+QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page { background: transparent; height: 0; }
+QPlainTextEdit { background: #17171A; color: #EDEDED; border-radius: 10px; padding: 8px; font-family: Consolas, monospace; font-size: 12px; }
 """
 
 
@@ -140,7 +145,7 @@ class Switch(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         track = QRectF(3, 3, 42, 22)
         if self.hasFocus():
-            p.setPen(QPen(QColor("#1D1D1F"), 1.5))
+            p.setPen(QPen(QColor(theme.paint("#1D1D1F")), 1.5))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(track.adjusted(-2, -2, 2, 2), 13, 13)
         p.setPen(Qt.PenStyle.NoPen)
@@ -155,7 +160,7 @@ class Combo(QComboBox):
         super().paintEvent(e)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QPen(QColor("#5F5F65"), 1.6))
+        p.setPen(QPen(QColor(theme.paint("#5F5F65")), 1.6))
         x, y = self.width() - 18, self.height() / 2 - 2
         p.drawPolyline([QPointF(x - 4, y), QPointF(x, y + 4), QPointF(x + 4, y)])
 
@@ -486,7 +491,8 @@ class Onboarding(QWidget):
         self.next.setText({"welcome": "Get started", "try": "Start OpenDive"}.get(s, "Continue"))
         self.next.setEnabled({"key": bool(self.key.key()), "permissions": all(self.allowed.values())}.get(s, True))
         self.next.setDefault(True)
-        self.dots.setText(" ".join(f'<span style="color:{"#FF6B4A" if k == i else "#CFCDCB"}">●</span>' for k in range(len(self.STEPS))))
+        self.dots.setText(" ".join(f'<span style="color:{theme.paint(c)}">●</span>'
+                                   for c in ("#FF6B4A" if k == i else "#CFCDCB" for k in range(len(self.STEPS)))))
 
 
 # --------------------------------------------------------------------------- settings
@@ -658,6 +664,8 @@ class Settings(QWidget):
             except Exception as e:
                 log.warning("autostart: %s", e)
         auto = Switch(process.get_autostart(), set_auto)
+        look = self._combo("settings_theme", [("system", "Like Windows"), ("light", "Light"), ("dark", "Dark")])
+        look.currentIndexChanged.connect(lambda i: self.window().restyle())
         return [
             card(row("Start / pause listening", "", ShortcutButton(self.store, "hotkey")),
                  row("Type a request", "", ShortcutButton(self.store, "text_hotkey")),
@@ -665,6 +673,7 @@ class Settings(QWidget):
             card(row("Start with Windows", "Waits quietly next to the clock until you press the shortcut.", auto),
                  row("Keep running when I close the window", "Off: closing the window quits OpenDive.",
                      self._check("close_to_tray")),
+                 row("Look of this window", "", look),
                  row("Replies", "Silent bubbles on the screen, spoken, or both.",
                      self._combo("reply_mode", [("bubbles", "Bubbles"), ("voice", "Voice"), ("both", "Both")])),
                  row("Show the session cost", "Estimate next to the orb.", self._check("show_cost_pill")),
@@ -802,7 +811,7 @@ class Window(QMainWindow):
         super().__init__()
         self.store, self.bridge = store or Store(), Bridge()
         self.link = self.home = None
-        self._page, self._busy, self._quitting = page, False, False
+        self._page, self._busy, self._quitting, self._named = page, False, False, False
         if link:
             from .link import WindowLink
 
@@ -851,6 +860,22 @@ class Window(QMainWindow):
             from . import win32
 
             win32.exclude_from_capture(int(self.winId()))     # OpenDive looks at your windows, not at its own
+        if sys.platform == "win32" and not self._named:
+            from . import shortcuts
+
+            self._named = True
+            shortcuts.name_window(int(self.winId()))
+
+    def restyle(self) -> None:
+        theme.apply(QApplication.instance(), self.store.get("settings_theme"), QSS)
+        if self.setup is not None:
+            self.setup._update()
+
+    def changeEvent(self, e) -> None:                         # Windows was switched to dark or light
+        super().changeEvent(e)
+        if e.type() == QEvent.Type.ActivationChange and self.store.get("settings_theme") == "system" \
+                and theme.windows_is_dark() != theme.dark:
+            self.restyle()
 
     def show_setup(self) -> None:
         self.setup = Onboarding(self.store, self.bridge)
@@ -894,25 +919,25 @@ class Window(QMainWindow):
         super().closeEvent(e)
 
 
-def make_app() -> QApplication:
+def make_app(look: str = "system") -> QApplication:
     app = QApplication.instance() or QApplication(["OpenDive"])
-    app.setStyle("Fusion")                         # same look on every Windows version, readable in dark mode
+    app.setStyle("Fusion")                         # same look on every Windows version
     for f in FONT_DIR.glob("*.ttf"):
         QFontDatabase.addApplicationFont(str(f))
-    if hasattr(app, "styleHints") and hasattr(app.styleHints(), "setColorScheme"):
-        app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     font = QFont("Inter" if "Inter" in QFontDatabase.families() else "Segoe UI")
     font.setPixelSize(14)
     app.setFont(font)
-    app.setStyleSheet(QSS)
+    theme.apply(app, look, QSS)
     return app
 
 
 def run_settings(onboarding: bool = False) -> int:
-    app = make_app()
     from .link import ENV
 
-    win = Window(onboarding=onboarding, link=os.environ.pop(ENV, "") if not onboarding else "",
+    store = Store()
+    app = make_app(store.get("settings_theme"))
+
+    win = Window(store, onboarding=onboarding, link=os.environ.pop(ENV, "") if not onboarding else "",
                  page=os.environ.get("OPENDIVE_PAGE", "home"))
     win.show()
     win.raise_()
