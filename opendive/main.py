@@ -17,9 +17,9 @@ import sys
 import threading
 from pathlib import Path
 
-from . import __version__, bus
+from . import __version__, bus, host
 from .config import (SPEED_PROFILES, Config, action_prices, calibration_path, config_dir, config_path, grounding_mode,
-                     load_config, model_info, model_label, persist_settings, write_sample_config)
+                     has_key, load_config, model_info, model_label, persist_settings, write_sample_config)
 
 log = logging.getLogger("opendive")
 
@@ -42,6 +42,7 @@ class Backend:
         self.thread = threading.Thread(target=self._run_loop, name="opendive-backend", daemon=True)
         self.capture = ScreenCapture(fps=cfg.capture_fps, kind=cfg.capture_backend, monitor=cfg.monitor,
                                      damage=cfg.capture_damage, idle_fps=2, exclude=ui.exclusion_rects).start()
+        self.capture.sleep_when_idle = host.IS_MAC
         p = cfg.profile
         snapback = False
         if dry_run:
@@ -63,7 +64,10 @@ class Backend:
         snapper = None
         if cfg.use_atspi:
             try:
-                from .atspi import AccessibilitySnapper
+                if host.IS_MAC:
+                    from .platforms.macos import AccessibilitySnapper
+                else:
+                    from .atspi import AccessibilitySnapper
 
                 snapper = AccessibilitySnapper()
             except Exception:
@@ -79,13 +83,16 @@ class Backend:
         except Exception as e:  # pragma: no cover - host dependent
             log.info("grounding unavailable: %s", e)
         self.client = self._make_client()
-        if self.provider == "gemini":
-            from .gemini import GeminiActionEngine
+        action_client = self.client
+        if self.fast_elements:
+            from .elements import BASE_URL, ElementEngine as engine_cls
 
-            engine_cls = GeminiActionEngine
+            action_client = self._openai_client(cfg.gemini_api_key, BASE_URL, max_retries=0)    # it does its own failover
+        elif self.provider == "gemini":
+            from .gemini import GeminiActionEngine as engine_cls
         else:
             from .engine import ActionEngine as engine_cls
-        self.engine = engine_cls(cfg, self.client, self.capture, self.inp, self.annotations, ui, self.gate,
+        self.engine = engine_cls(cfg, action_client, self.capture, self.inp, self.annotations, ui, self.gate,
                                  cal, snapper, self.costs, grounder=self.grounder)
         # v0.3: instant fast-path + early start / multi-intent queue
         self.runner = None
@@ -93,7 +100,12 @@ class Backend:
             from .fastpath import FastExecutor
             from .intents import IntentRunner
 
-            fast = FastExecutor(self.inp, cfg.browser) if cfg.fast_path else None
+            if host.IS_MAC:
+                from .platforms.macos.apps import MacFastExecutor
+
+                fast = MacFastExecutor(self.inp, cfg.browser, snapper) if cfg.fast_path else None
+            else:
+                fast = FastExecutor(self.inp, cfg.browser) if cfg.fast_path else None
             self.runner = IntentRunner(self.engine, fast, self.capture, ui)
         self.on_settings_changed = None          # GUI hook (tray radio items)
         ui.set_model(self.model_status())
@@ -101,16 +113,31 @@ class Backend:
         self.speaker = None
 
     def active_model(self) -> str:
-        return self.cfg.gemini_action_model if self.provider == "gemini" else self.cfg.action_model
+        return getattr(self.cfg, self._model_key)
+
+    @property
+    def fast_elements(self) -> bool:
+        return self.provider == "gemini" and self.cfg.gemini_actions == "elements"
+
+    @property
+    def _model_key(self) -> str:
+        """Config key of the action model in use."""
+        return "gemini_elements_model" if self.fast_elements else \
+            "gemini_action_model" if self.provider == "gemini" else "action_model"
 
     def model_list(self) -> list:
-        return list(self.cfg.gemini_models if self.provider == "gemini" else self.cfg.models)
+        return list(self.cfg.gemini_elements_models if self.fast_elements else
+                    self.cfg.gemini_models if self.provider == "gemini" else self.cfg.models)
 
     def _make_client(self):
         if self.provider == "gemini":
-            from google import genai
+            from .gemini import make_client
 
-            return genai.Client(api_key=self.cfg.gemini_api_key)
+            return make_client(self.cfg.gemini_api_key)
+        return self._openai_client(self.cfg.api_key, self.cfg.base_url)
+
+    @staticmethod
+    def _openai_client(api_key: str, base_url: str, max_retries: int = 1):
         import httpx
         from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
@@ -118,7 +145,7 @@ class Backend:
         # a fresh TCP+TLS handshake, ~150-400 ms on this hardware)
         http = DefaultAsyncHttpxClient(limits=httpx.Limits(max_connections=20, max_keepalive_connections=8,
                                                            keepalive_expiry=300.0))
-        return AsyncOpenAI(api_key=self.cfg.api_key, base_url=self.cfg.base_url, max_retries=1, http_client=http)
+        return AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=max_retries, http_client=http)
 
     def _run_loop(self):
         asyncio.set_event_loop(self.loop)
@@ -137,16 +164,28 @@ class Backend:
     def active(self) -> bool:
         return self.session is not None
 
+    @property
+    def live(self) -> bool:
+        """Is the microphone open?"""
+        from .live import TextSession
+
+        return self.session is not None and not isinstance(self.session, TextSession)
+
     def start_session(self):
         return self.call(self._start_session())
 
-    async def _start_session(self):
+    async def _start_session(self, typed: bool = False):
+        """typed: a session for typed requests only, which never opens the microphone or streams the screen."""
         if self.session is not None:
             return
         from .live import LiveSession, TextSession
 
         self.engine.calibration = self._load_cal()
-        if self.text_only:
+        typed = typed or self.text_only
+        if host.IS_MAC:
+            self.engine.idle_status = bus.READY if typed else bus.LISTENING
+            self.capture.sleep_when_idle = typed
+        if typed:
             self.session = TextSession(self.engine, self.ui, runner=self.runner)
         else:
             from .media import Speaker
@@ -163,6 +202,7 @@ class Backend:
                 self.session = LiveSession(self.cfg, self.engine, self.capture, self.ui, sdk_client=self.client,
                                            speaker=self.speaker, runner=self.runner)
         self.session.on_command = self.handle_command
+        self.session.on_idle = self.end_session
         try:
             await self.session.connect()
         except Exception as e:
@@ -174,6 +214,7 @@ class Backend:
                 await s.close()
             except Exception:
                 pass
+            self.capture.sleep_when_idle = host.IS_MAC
 
     def end_session(self):
         return self.call(self._end_session())
@@ -182,11 +223,19 @@ class Backend:
         s, self.session = self.session, None
         if s is not None:
             await s.close()
-        self.ui.set_status(bus.PAUSED)
+        if host.IS_MAC:
+            self.capture.set_active(False)
+            self.capture.sleep_when_idle = True
+        self.ui.set_status(bus.READY if host.IS_MAC else bus.PAUSED)
 
     def toggle_session(self):
         if self.session is None:
             self.start_session()
+        elif not self.live and not self.text_only:       # typing so far: now open the microphone
+            async def switch():
+                await self._end_session()
+                await self._start_session()
+            self.call(switch())
         else:
             self.end_session()
 
@@ -203,7 +252,7 @@ class Backend:
     def submit_text(self, text: str):
         async def go():
             if self.session is None:
-                await self._start_session()
+                await self._start_session(typed=host.IS_MAC)
             if self.session is not None:
                 self.session.submit_text(text)
         return self.call(go())
@@ -247,13 +296,14 @@ class Backend:
             self.ui.toast(msg)
             return msg
         if self.provider == "gemini":
-            self.cfg.gemini_action_model = model
-            if model not in self.cfg.gemini_models:
-                self.cfg.gemini_models = list(self.cfg.gemini_models) + [model]
+            choices = self.model_list()
+            setattr(self.cfg, self._model_key, model)
+            if model not in choices:
+                setattr(self.cfg, "gemini_elements_models" if self.fast_elements else "gemini_models", choices + [model])
             self.engine.calibration = self._load_cal(model)
             if persist:
-                self._persist({"gemini_action_model": model})
-            msg = f"Switched to {model}"
+                self._persist({self._model_key: model})
+            msg = f"Switched to {model_label(model)}"
             self.ui.toast(msg)
             self.ui.set_model(self.model_status())
             if self.on_settings_changed:
@@ -290,7 +340,7 @@ class Backend:
         """Local commands ("switch to luna", "fastest mode"). Returns the reply when handled."""
         from .commands import parse_command
 
-        cmd = parse_command(text, self.model_list(), include_known=self.provider != "gemini")
+        cmd = parse_command(text, self.model_list(), include_known=self.provider == "openai")
         if cmd is None:
             return None
         if cmd.kind == "model":
@@ -619,6 +669,10 @@ def run_console(cfg: Config, text_only: bool, dry_run: bool) -> int:
 # --------------------------------------------------------------------------- doctor
 
 def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
+    if host.IS_MAC:
+        from .platforms.macos.doctor import run
+
+        return run(cfg)
     ok = True
 
     def check(name, cond, hint=""):
@@ -736,9 +790,9 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
         pass
     if cfg.provider == "gemini" and cfg.gemini_api_key:
         try:
-            from google import genai
+            from .gemini import make_client
 
-            gc = genai.Client(api_key=cfg.gemini_api_key)
+            gc = make_client(cfg.gemini_api_key)
             for m in dict.fromkeys([cfg.gemini_live_model, cfg.gemini_action_model]):
                 try:
                     gc.models.get(model=m)
@@ -811,7 +865,7 @@ def overlay_selftest(seconds: float = 3.0) -> dict:
 # --------------------------------------------------------------------------- CLI
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="opendive", description="OpenDive - voice/text computer use for Ubuntu X11")
+    ap = argparse.ArgumentParser(prog="opendive", description="OpenDive - voice/text computer use for Ubuntu X11 and macOS")
     ap.add_argument("command", nargs="?", default="run",
                     choices=["run", "calibrate", "doctor", "icon", "init-config", "version", "preview", "settings",
                              "migrate-config", "cleanup"])
@@ -825,6 +879,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--overlay", action="store_true", help="doctor: open the overlay for 3 s and measure its frame rate")
     ap.add_argument("--cpu", action="store_true", help="doctor: measure CPU use over 10 s")
     ap.add_argument("--onboarding", action="store_true", help="settings: start with the first-run setup")
+    ap.add_argument("--ask", default="", metavar="REQUEST", help="run this request right after starting (macOS app)")
     ap.add_argument("--debug", action="store_true")
     args = ap.parse_args(argv)
 
@@ -866,6 +921,10 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"removed {remove_stale_masters()} stale OpenDive cursor(s)")
         return 0
+    if args.command == "settings" and host.IS_MAC:
+        from .platforms.macos.app import run_gui as run_mac
+
+        return run_mac(cfg, setup_only=True)
     if args.command == "settings":
         from .settings_app import run_settings
 
@@ -885,7 +944,11 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as e:
                 print(f"(settings previews skipped: {e})", file=sys.stderr)
         return 0
-    missing_key = (cfg.provider == "gemini" and not cfg.gemini_api_key) or (cfg.provider == "openai" and not cfg.api_key)
+    if host.IS_MAC and not args.console:                 # shows its own setup window when something is missing
+        from .platforms.macos.app import run_gui as run_mac
+
+        return run_mac(cfg, args.text, args.dry_run, args.ask, calibrate=args.command == "calibrate")
+    missing_key = not has_key(cfg)
     if missing_key and os.environ.get("DISPLAY") and not args.console:
         try:                                     # first run without a key: open the setup window instead of failing
             from .settings_app import run_settings
@@ -893,7 +956,7 @@ def main(argv: list[str] | None = None) -> int:
             print("No API key yet: opening OpenDive setup…", file=sys.stderr)
             run_settings(onboarding=True)
             cfg = load_config()
-            missing_key = (cfg.provider == "gemini" and not cfg.gemini_api_key) or (cfg.provider == "openai" and not cfg.api_key)
+            missing_key = not has_key(cfg)
         except Exception as e:
             log.debug("settings app unavailable: %s", e)
     if cfg.provider == "gemini" and not cfg.gemini_api_key:
@@ -904,7 +967,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No OpenAI API key. export OPENAI_API_KEY=sk-..., run `opendive settings`, or edit {config_path()}",
               file=sys.stderr)
         return 2
-    if not os.environ.get("DISPLAY"):
+    if not host.IS_MAC and not os.environ.get("DISPLAY"):
         print("DISPLAY is not set: OpenDive needs an X11 desktop session.", file=sys.stderr)
         return 2
     if args.console:

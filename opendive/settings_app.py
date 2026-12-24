@@ -142,11 +142,13 @@ def validate_key(provider: str, key: str, base_url: str = "https://api.openai.co
         return False, "No key entered"
     try:
         if provider == "gemini":
-            from google import genai
+            from .gemini import make_client
 
-            c = genai.Client(api_key=key.strip())
-            c.models.get(model=load_config().gemini_action_model)
-            return True, "Key works · Gemini Computer Use model reachable"
+            c = make_client(key.strip())
+            cfg = load_config()
+            fast = cfg.gemini_actions == "elements"
+            c.models.get(model=cfg.gemini_elements_model if fast else cfg.gemini_action_model)
+            return True, "Key works" if fast else "Key works · Gemini Computer Use model reachable"
         from openai import OpenAI
 
         c = OpenAI(api_key=key.strip(), base_url=base_url, max_retries=0, timeout=15)

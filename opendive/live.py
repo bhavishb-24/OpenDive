@@ -25,6 +25,7 @@ from typing import Any, Callable
 from . import bus
 from .config import Config
 from .engine import ActionEngine, TaskResult
+from .host import localize_prompt
 from .safety import is_stop_command
 
 log = logging.getLogger("opendive.live")
@@ -151,6 +152,7 @@ class LiveSession:
         # v0.2
         self.reply_mode = getattr(cfg, "reply_mode", "bubbles")
         self.on_command: Callable[[str], str | None] | None = None   # local commands ("switch to luna")
+        self.on_idle: Callable[[], Any] | None = None                # nobody used the session for live_auto_off_s
         self._reply_buf = ""
         self._reply_last_end = -1
         self._reply_timer = None
@@ -167,7 +169,7 @@ class LiveSession:
             deleg["acknowledgement_delay_ms"] = 800
         cfg: dict[str, Any] = {
             "model": self.cfg.live_model,
-            "instructions": LIVE_INSTRUCTIONS_VOICE if self.reply_mode == "voice" else LIVE_INSTRUCTIONS,
+            "instructions": localize_prompt(LIVE_INSTRUCTIONS_VOICE if self.reply_mode == "voice" else LIVE_INSTRUCTIONS),
             "audio": {"output": {"voice": self.cfg.voice}},
             "delegation": deleg,
         }
@@ -755,7 +757,7 @@ class TextSession:
     async def connect(self) -> None:
         self.loop = asyncio.get_running_loop()
         self.engine.gate.bind(self.loop)
-        self.ui.set_status(bus.LISTENING)
+        self.ui.set_status(getattr(self.engine, "idle_status", bus.LISTENING))
 
     def submit_text(self, text: str) -> None:
         text = text.strip()

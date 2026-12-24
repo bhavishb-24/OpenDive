@@ -1,18 +1,24 @@
-# OpenDive on macOS (port in progress)
+# OpenDive on macOS
 
-Implement every name in `opendive/platforms/base.py` (`REQUIRED`) in this folder. Linux (`../linux`) is the reference.
-Keep all macOS code here; don't edit shared code without a pull request reviewed by the owner.
+Works on macOS 14 or newer (tested on Apple silicon, macOS 26). Install with `./install-mac.sh` in the repository root.
 
-| Piece | Suggested approach |
-|---|---|
-| Screen capture | ScreenCaptureKit (macOS 12.3+) via PyObjC; needs Screen Recording permission. Convert Retina points to physical pixels at this edge. |
-| Input | Quartz `CGEventCreateMouseEvent` / `CGEventCreateKeyboardEvent` (+ `CGEventKeyboardSetUnicodeString` for typing); needs Accessibility permission. |
-| Own cursor | Overlay draws the Ember cursor; real pointer borrowed and restored (snap-back). |
-| Overlay window | Borderless `NSPanel`, level above everything, `ignoresMouseEvents` except the stop button, non-activating, joins all Spaces. |
-| Accessibility | `AXUIElement` tree via PyObjC (ApplicationServices). |
-| Hotkeys | Quartz event tap (double-Esc) + `NSEvent` global monitor. |
-| Video encoder | PyAV `h264_videotoolbox`, `libx264` fallback. |
-| Launcher | `open <url or app>`. |
-| Install | `install-macos.sh` + permission walkthrough in `opendive doctor`. |
+| Piece | File | How |
+|---|---|---|
+| Screen capture | `capture.py` | ScreenCaptureKit; OpenDive's own windows are filtered out |
+| Input, own cursor | `input.py` | Quartz events; the real pointer is borrowed and put back |
+| Overlay window | `overlay.py` | non-activating panel, one Core Animation layer per skia sprite |
+| Accessibility | `ax.py` | `AXUIElement` tree |
+| Text recognition | `ocr.py` | Vision framework, no tesseract |
+| Hotkeys | `hotkeys.py` | Carbon hotkeys (no permission needed), `NSEvent` monitor for Esc twice |
+| Apps, windows, volume | `apps.py` | the Mac side of the instant commands |
+| Menu bar app, settings | `app.py`, `settings.py`, `permissions.py` | setup window lists what is still needed |
+| Doctor | `doctor.py` | `opendive doctor` |
+| App bundle | `/packaging/macos` | small launcher that runs Python in-process, so permissions belong to OpenDive |
 
-Done when `pytest` passes and `missing(load("macos")) == []` with real implementations.
+**Units.** `platforms/base.py` asks for physical pixels. This port uses *points* everywhere instead: capture, clicks and
+Accessibility boxes share that unit, so nothing is converted and nothing can be off by a factor of two. The reason is the
+shared grounding code, whose limits are in pixels (`SNAP_PX = 14`, targets up to 420 x 120): on a Retina screen in
+physical pixels it would drop every control wider than 210 points.
+
+**Not there yet:** only the main display is used, letter shortcuts assume a US-style keyboard layout (typing text works
+on any), and only the Gemini provider has been tested on a Mac.

@@ -16,6 +16,7 @@ import threading
 import time
 from typing import Callable, Iterable, Sequence
 
+from . import host
 from .geometry import iter_bezier
 
 log = logging.getLogger("opendive.input")
@@ -221,6 +222,10 @@ class DryRunBackend:
 def make_backend(prefer: str = "auto"):
     if prefer == "dry-run":
         return DryRunBackend()
+    if host.IS_MAC:
+        from .platforms.macos import make_input_backend
+
+        return make_input_backend()
     if prefer in ("auto", "xtest"):
         try:
             return XTestBackend()

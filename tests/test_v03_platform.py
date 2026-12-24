@@ -286,3 +286,33 @@ def test_persist_keys_into_their_tables(tmp_path):
     persist_settings({"api_key": "AIza-new"}, p, table="gemini")
     c = load_config(p, env={})
     assert c.api_key == "sk-new" and c.gemini_api_key == "AIza-new" and c.speed == "default"
+
+
+def test_no_screenshots_are_taken_while_nobody_uses_the_app():
+    import time
+
+    import numpy as np
+
+    from opendive.capture import ScreenCapture, StaticBackend
+
+    shots = []
+    cap = ScreenCapture(backend=StaticBackend(lambda: (shots.append(1), np.zeros((40, 60, 3), np.uint8))[1]), fps=20)
+    cap.sleep_when_idle = True
+    n0 = len(shots)
+    cap.start()
+    try:
+        time.sleep(0.4)
+        assert len(shots) == n0
+        first = cap.latest_or_grab()                       # asked for a frame: always a fresh one
+        assert cap.latest_or_grab().id > first.id
+        cap.set_active(True)
+        time.sleep(0.4)
+        n = len(shots)
+        assert n >= n0 + 5
+        cap.set_active(False)
+        time.sleep(0.3)
+        n = len(shots)
+        time.sleep(0.4)
+        assert len(shots) == n
+    finally:
+        cap.stop()

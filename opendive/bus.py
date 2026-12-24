@@ -13,6 +13,7 @@ log = logging.getLogger("opendive.ui")
 # Pill states (as in Skydive): Listening, Thinking, Working…, Paused
 LISTENING, THINKING, WORKING, PAUSED, CONNECTING, CONFIRM = (
     "Listening", "Thinking", "Working…", "Paused", "Connecting…", "Confirm?")
+READY = "Ready"          # connected, microphone closed (tap to talk, text mode)
 
 
 class NullUi:

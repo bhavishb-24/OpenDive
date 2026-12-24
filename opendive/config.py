@@ -12,6 +12,7 @@ import dataclasses
 import json
 import os
 import re
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -108,6 +109,12 @@ GROUNDING_MODES = ("off", "snap", "marks")
 CACHE_WRITE_MULTIPLIER = 1.25     # prompt-caching guide: 30-min cache writes cost 1.25x input (GPT-5.6+)
 
 
+
+
+_MAC = sys.platform == "darwin"
+GEMINI_ACTIONS = ("elements", "computer_use")
+
+
 def model_info(name: str) -> ModelInfo | None:
     return KNOWN_MODELS.get((name or "").strip())
 
@@ -155,8 +162,8 @@ class Config:
     max_task_seconds: int = 600
     api_safety_checks: str = "ask"      # OpenAI pending_safety_checks: "ask" (yes/no) | "acknowledge" (never pause)
     use_atspi: bool = True              # snap clicks to accessible element bounds when available
-    hotkey: str = "<Super><Shift>space"
-    text_hotkey: str = "<Super><Shift>t"
+    hotkey: str = "<Ctrl><Alt>space" if _MAC else "<Super><Shift>space"
+    text_hotkey: str = "<Ctrl><Alt>t" if _MAC else "<Super><Shift>t"
     show_cost_pill: bool = True
     accent: str = EMBER
 
@@ -193,7 +200,7 @@ class Config:
     load_warnings: list = field(default_factory=list, repr=False, compare=False)
 
     # --- v0.3 ------------------------------------------------------------------------
-    provider: str = "openai"            # "openai" | "gemini" (Gemini REPLACES OpenAI entirely when chosen)
+    provider: str = "gemini" if _MAC else "openai"      # "openai" | "gemini" (Gemini REPLACES OpenAI entirely when chosen)
     gemini_api_key: str = ""            # or [gemini] api_key, or env GEMINI_API_KEY / GOOGLE_API_KEY
     gemini_live_model: str = "gemini-live-1"          # Live API (BidiGenerateContent, google-genai SDK)
     gemini_action_model: str = "gemini-helium"        # Computer Use tool (ENVIRONMENT_DESKTOP)
@@ -204,6 +211,12 @@ class Config:
     price_gemini_in_per_m: float = 0.0  # USD per 1M tokens for the cost pill (0 = show tokens instead)
     price_gemini_out_per_m: float = 0.0
     gemini_max_retries: int = 4         # 429 / RESOURCE_EXHAUSTED retries (free tier) with backoff
+    # "elements": quick models pick numbered on-screen elements (1-3 s a step); "computer_use": Gemini Computer Use
+    gemini_actions: str = "elements" if _MAC else "computer_use"
+    gemini_elements_model: str = "gemini-3.5-flash-lite"
+    gemini_elements_models: list = field(default_factory=lambda: [      # menu, and fallbacks when one is busy
+        "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-hydrogen"])
+    live_auto_off_s: int = 180 if _MAC else 0     # Gemini: close the microphone after this long without activity (0 = never)
     # speed
     early_start: bool = True            # act on the live partial transcript ("open youtube, ummm...")
     fast_path: bool = True              # instant local commands (open firefox/url, scroll, press enter, volume...)
@@ -340,6 +353,9 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
         cfg.provider = "openai"
     if cfg.cursor_mode not in CURSOR_MODES:
         cfg.cursor_mode = "snapback"
+    if cfg.gemini_actions not in GEMINI_ACTIONS:
+        warnings.append(f"unknown gemini_actions {cfg.gemini_actions!r}; using the default")
+        cfg.gemini_actions = Config.gemini_actions
     if cfg.action_model and cfg.action_model not in cfg.models:
         cfg.models = list(cfg.models) + [cfg.action_model]
     if cfg.gemini_action_model and cfg.gemini_action_model not in cfg.gemini_models:
@@ -348,6 +364,11 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
         if getattr(cfg, k) < 1:
             setattr(cfg, k, 1)
     return cfg
+
+
+def has_key(cfg: "Config") -> bool:
+    """Is there an API key for the selected provider?"""
+    return bool(cfg.gemini_api_key if cfg.provider == "gemini" else cfg.api_key)
 
 
 def grounding_mode(cfg: "Config", model: str | None = None) -> str:
@@ -493,14 +514,14 @@ video_pause_after_idle_s = 45
 live_idle_timeout_s = 30   # standby billing ($0.02/min) when nobody speaks
 monitor = 0                # 0 = all monitors
 show_cost_pill = true
-hotkey = "<Super><Shift>space"
+hotkey = "{hotkey}"
 # --- v0.2 ---
 models = ["gpt-6.1-terra", "gpt-6-luna"]   # offered in the tray / right-click pill menu
 grounding = "auto"         # auto | off | snap | marks  (auto: off for terra, marks for luna)
 reply_mode = "bubbles"     # bubbles (silent, on screen) | voice | both
 guide_timeout_s = 8
 # --- v0.3 ---
-provider = "openai"        # "openai" or "gemini" (Gemini replaces OpenAI entirely; key in [gemini] below)
+provider = "{provider}"        # "openai" or "gemini" (Gemini replaces OpenAI entirely; key in [gemini] below)
 early_start = true         # start acting on the live partial transcript
 fast_path = true           # instant local commands: open firefox / youtube / <url>, scroll, press enter, volume...
 cursor_mode = "snapback"   # snapback (default) | mpx (experimental, can block typing in some apps) | shared
@@ -511,7 +532,7 @@ overlay_idle_animation = true
 
 [gemini]
 api_key = ""               # or export GEMINI_API_KEY=...
-"""
+""".replace("{hotkey}", Config.hotkey).replace("{provider}", Config.provider)
 
 
 def write_sample_config(path: Path | None = None) -> Path:

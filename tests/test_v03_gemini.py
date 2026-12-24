@@ -229,3 +229,64 @@ def test_live_resumption_handle_and_usage():
                                                                           response_token_count=300)))
     assert s._resume_handle == "h1" and s.live_config().session_resumption.handle == "h1"
     assert eng.costs.label() == "Session · 1.5k tokens"
+
+
+def test_client_asks_for_the_api_version_that_has_live():
+    from opendive.gemini import make_client
+
+    assert make_client("k")._api_client._http_options.api_version == "v1beta"
+
+
+def test_a_finished_reply_is_not_a_lost_connection():
+    """receive() ends after every turn; that used to count as a disconnect and killed the session after five."""
+    import asyncio
+
+    from opendive.gemini import GeminiLiveSession
+
+    async def go():
+        s = GeminiLiveSession.__new__(GeminiLiveSession)
+        s._closing, s.reconnects, seen = False, 0, []
+
+        class Conn:
+            turns = 0
+
+            async def receive(self):
+                self.turns += 1
+                if self.turns > 8:
+                    s._closing = True
+                yield self.turns
+        s.session = Conn()
+        s._on_msg = seen.append
+
+        async def lost():
+            raise AssertionError("reconnected")
+        s._reconnect = lost
+        await asyncio.wait_for(s._recv_loop(), 5)
+        assert seen == list(range(1, 10))
+    asyncio.run(go())
+
+
+def test_the_live_model_cannot_repeat_a_request_on_its_own():
+    import asyncio
+
+    from opendive.gemini import GeminiLiveSession
+    from opendive.live import Transcript
+
+    async def go():
+        s = GeminiLiveSession.__new__(GeminiLiveSession)
+        s.loop, s.transcript, s._last_request, s._pending_calls = asyncio.get_running_loop(), Transcript(), "", {}
+        ran, answers = [], []
+        s._start_task = lambda cid, req: ran.append((cid, req))
+        s._tool_response = lambda cid, name, r: answers.append((cid, r["result"]))
+        s.transcript.add("user", "Send the mail. ")
+        s._delegated("1", "Send the mail.")
+        s._delegated("2", "send the mail")                    # the model retries by itself
+        await asyncio.sleep(1)
+        assert ran == [("1", "Send the mail.")] and answers[0][0] == "2" and "Not done again" in answers[0][1]
+        s._delegated("3", "Send the mail.")                   # the user says it again, the words arrive a bit later
+        s.transcript.add("user", "Send the mail. ")
+        await asyncio.sleep(1)
+        assert [c for c, _ in ran] == ["1", "3"]
+        s._delegated("4", "Open notes")                       # something new is never held back
+        assert ran[-1] == ("4", "Open notes")
+    asyncio.run(go())

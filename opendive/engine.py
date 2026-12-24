@@ -31,6 +31,7 @@ from .config import Config, action_prices, grounding_mode
 from .costs import CostMeter
 from .guide import GUIDE_TOOL_NAMES, GUIDE_TOOLS, GuideError, annotation_from_guide_call
 from .geometry import Calibration, CoordinateMapper
+from .host import localize_prompt
 from .input import Cancelled, InputController
 from .safety import ConfirmationGate, Risk
 
@@ -185,6 +186,7 @@ class ActionEngine:
         self._task: asyncio.Task | None = None
         self._steer: list[str] = []
         self.busy = False
+        self.idle_status = bus.LISTENING        # what the pill says between tasks (READY when the mic is closed)
         self._confirm_clicks = False
         self._last_warm = 0.0
 
@@ -229,7 +231,7 @@ class ActionEngine:
             self._task_cursor(False)
             if hasattr(self.capture, "set_active"):
                 self.capture.set_active(False)      # the live session's governor raises it again while you talk
-            self.ui.set_status(bus.LISTENING)
+            self.ui.set_status(self.idle_status)
         res.seconds = time.monotonic() - t0
         return res
 
@@ -291,7 +293,7 @@ class ActionEngine:
         p = self.cfg.profile
         kw: dict[str, Any] = {
             "model": ctx.model if ctx else self.cfg.action_model,
-            "instructions": BACKEND_PROMPT,
+            "instructions": localize_prompt(BACKEND_PROMPT),
             "tools": ctx.tools if ctx else [{"type": "computer"}, *ANNOTATION_TOOLS, *GUIDE_TOOLS],
             "reasoning": {"effort": p.reasoning_effort},
             "parallel_tool_calls": True,
