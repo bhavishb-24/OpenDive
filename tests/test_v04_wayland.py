@@ -163,6 +163,7 @@ def test_user_declining_raises_clearly(tmp_path):
         P.PortalClient(FakePortal(code=1), P.TokenStore(tmp_path / "p.json"), timeout=1).start()
 
 
+@pytest.mark.skipif(__import__("sys").platform == "darwin", reason="Linux-only (Wayland / opendive ctl)")
 def test_portal_input_messages(tmp_path):
     fake = FakePortal()
     c = P.PortalClient(fake, P.TokenStore(tmp_path / "p.json"), timeout=1)
@@ -198,6 +199,7 @@ def test_global_shortcuts_bind_and_activate(tmp_path):
     assert P.accel_to_portal("<Control><Alt>t") == "CTRL+ALT+t"
 
 
+@pytest.mark.skipif(__import__("sys").platform == "darwin", reason="Linux-only (Wayland / opendive ctl)")
 def test_gstreamer_pipeline_and_keysyms():
     d = P.pipeline_description(11, 42)
     assert "pipewiresrc fd=11 path=42" in d and "appsink" in d and "drop=true" in d
