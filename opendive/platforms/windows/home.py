@@ -27,7 +27,9 @@ def headline(state: dict) -> tuple[str, str, bool]:
     if state.get("active") and state.get("voice") == "press":
         return "Listening", "Say what you want done. OpenDive starts when you pause.", True
     if state.get("active"):
-        return "Listening", "Say what you want done. Everything you say goes to OpenAI until you stop.", True
+        return "Listening", f"Say what you want done. Everything you say goes to {state.get('listens') or 'OpenAI'} until you stop.", True
+    if state.get("voice") == "none":
+        return "Ready to type", f"{state.get('does')} cannot hear. To talk as well, add a key for the voice under AI, on the left.", False
     return "Ready", hint, False
 
 

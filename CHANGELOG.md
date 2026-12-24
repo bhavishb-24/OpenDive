@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Windows 10 / 11
+- **More AI companies**: Claude, Grok, Mistral, Groq, DeepSeek, OpenRouter, Ollama (on your PC, free) and any server that speaks
+  OpenAI's format. Window → AI, or in the first setup: choose one, paste its key, Check. The check shows the model a small picture, so a
+  model that cannot see the screen or use tools is noticed there and not in the middle of a task. They get everything that works
+  without clicking too (files, web pages, connected apps, routines, ...).
+- These companies cannot listen. If there is also an OpenAI or Gemini key, that one holds the conversation and passes your requests
+  on; with a Groq or Mistral key you press, speak, and it is written down. Window → AI → "Who understands your voice".
+- **Languages**: Window → Voice → "Languages I speak" takes several of about 70, and you can mix them. OpenDive answers in the
+  language of your request, or always in one you choose, on the screen and aloud. Yes, no and stop are understood in about 40. Replies are
+  read by a Windows voice of that language, else by OpenAI if there is a key. Instant commands and the window itself are in English.
+- Before a message is sent, Claude and the others show it and wait for a yes.
 - Everything of 0.5 also on Windows: the live plan, replies that sound human, searching inside Spotify, and the shared daily limit
   (off until you set one; `daily_limit_usd` from an older download still counts).
 - **Watch me** (its own page in the window, or say "watch me"): do a task once, later say "do" and its name. Passwords, private

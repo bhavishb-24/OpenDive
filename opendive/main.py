@@ -32,6 +32,7 @@ class Backend:
     extra_command = None                         # GUI hook: (text) -> reply when the platform handled it (routines)
     _quiet = None
     _talk: list = []                             # requests and answers of the last minutes, for follow-ups
+    other = False
     provider = "openai"        # class defaults keep partially constructed Backends (tests, tools) consistent
     runner = None
     recorder = None
@@ -50,7 +51,8 @@ class Backend:
         plat = current()
 
         self.cfg, self.ui, self.text_only = cfg, ui, text_only
-        self.provider = cfg.provider if cfg.provider in ("openai", "gemini") else "openai"
+        self.other = host.IS_WINDOWS and cfg.provider not in ("openai", "gemini")     # Claude, Grok, ... (platforms/windows/providers.py)
+        self.provider = cfg.provider if self.other or cfg.provider in ("openai", "gemini") else "openai"
         self.loop = getattr(plat, "new_event_loop", asyncio.new_event_loop)()
         self.thread = threading.Thread(target=self._run_loop, name="opendive-backend", daemon=True)
         self.capture = ScreenCapture(plat.make_capture_backend(cfg.capture_backend, cfg.monitor, cfg.capture_fps),
@@ -101,8 +103,16 @@ class Backend:
             log.info("grounding unavailable: %s", e)
         self.client = self._make_client()
         action_client = self.client
-        if self.fast_elements:
+        if self.other:
+            from .platforms.windows.more_engine import ProviderEngine as engine_cls
+            from .platforms.windows.providers import chat_for
+
+            action_client = chat_for(cfg)
+        elif self.fast_elements:
             from .elements import BASE_URL, ElementEngine as engine_cls
+
+            if host.IS_WINDOWS:
+                from .platforms.windows.more_engine import WindowsElements as engine_cls
 
             action_client = self._openai_client(cfg.gemini_api_key, BASE_URL, max_retries=0)    # it does its own failover
         elif self.provider == "gemini":
@@ -160,6 +170,10 @@ class Backend:
         self._cfg_mtime = _mtime(config_path())
 
     def active_model(self) -> str:
+        if self.other:
+            from .platforms.windows import providers
+
+            return providers.model(self.cfg)
         return getattr(self.cfg, self._model_key)
 
     @property
@@ -173,11 +187,29 @@ class Backend:
             "gemini_action_model" if self.provider == "gemini" else "action_model"
 
     def model_list(self) -> list:
+        if self.other:
+            from .platforms.windows import providers
+
+            return providers.models(self.cfg)
         return list(self.cfg.gemini_elements_models if self.fast_elements else
                     self.cfg.gemini_models if self.provider == "gemini" else self.cfg.models)
 
+    @property
+    def voice_provider(self) -> str:
+        """Who holds the live conversation: "openai", "gemini", or "" when nobody can."""
+        if not self.other:
+            return self.provider
+        from .platforms.windows.voices import talker
+
+        return talker(self.cfg)
+
     def _make_client(self):
-        if self.provider == "gemini":
+        if self.other:                           # for the voice and for looking things up; the engine has its own
+            if not (self.cfg.api_key or self.voice_provider):
+                return None
+            if self.voice_provider != "gemini":
+                return self._openai_client(self.cfg.api_key, self.cfg.base_url)
+        if self.provider == "gemini" or self.other:
             from .gemini import make_client
 
             return make_client(self.cfg.gemini_api_key)
@@ -436,7 +468,7 @@ class Backend:
             # silent bubbles (default): the voice model's audio is received but never played, so no output stream
             self.speaker = (Speaker(self.cfg.output_device, level_cb=None)
                             if self.cfg.reply_mode in ("voice", "both") else None)
-            if self.provider == "gemini":
+            if self.voice_provider == "gemini":
                 from .gemini import GeminiLiveSession
 
                 self.session = GeminiLiveSession(self.cfg, self.engine, self.capture, self.ui, client=self.client,
@@ -615,6 +647,22 @@ class Backend:
         if model == self.active_model():
             msg = f"Already using {model_label(model)}."
             self.ui.toast(msg)
+            return msg
+        if self.other:
+            from .platforms.windows import providers
+
+            mine = self.cfg.providers.setdefault(self.provider, {})
+            mine["model"] = model
+            p = providers.prices(self.cfg)
+            self.costs.set_prices(*(p or (0.0, 0.0, 0.0)))
+            self.costs.unpriced = p is None
+            if persist:
+                persist_settings({"model": model}, table=self.provider)
+            msg = f"Switched to {model_label(model)}"
+            self.ui.toast(msg)
+            self.ui.set_model(self.model_status())
+            if self.on_settings_changed:
+                self.on_settings_changed()
             return msg
         if self.provider == "gemini":
             choices = self.model_list()
@@ -1142,6 +1190,10 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
         _doctor_linux_desktop(cfg, check, info, fix)
     if cfg.provider == "gemini":
         check("Gemini API key configured", bool(cfg.gemini_api_key), "export GEMINI_API_KEY=... or `opendive settings`")
+    elif cfg.provider != "openai":
+        from .platforms.windows.app import doctor_provider
+
+        doctor_provider(cfg, check, info)
     else:
         check("API key configured", bool(cfg.api_key), f"set it with `opendive settings` or edit {config_path()}")
     modules = [("mss", "pip install mss"), ("aiortc", "pip install aiortc"), ("av", "pip install av"),
@@ -1179,7 +1231,7 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
     info("grounding", ", ".join(f"{m}: {grounding_mode(cfg, m)}" for m in cfg.models))
     if platform_part is None:
         _doctor_linux_input(cfg, check, info)
-    else:
+    elif cfg.provider in ("openai", "gemini"):
         info("provider", cfg.provider + (f" (actions: {cfg.gemini_action_model}, live: {cfg.gemini_live_model})"
                                          if cfg.provider == "gemini" else f" (actions: {cfg.action_model}, live: {cfg.live_model})"))
     for w in getattr(cfg, "load_warnings", []):

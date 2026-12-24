@@ -601,12 +601,16 @@ class GeminiLiveSession(LiveSession):
         self._last_error: BaseException | None = None
 
     # ---- config
+    def _speech_hint(self) -> str:
+        hint = getattr(getattr(self.engine, "toolbox", None), "speech_hint", None)      # Windows
+        return hint() if hint is not None else ""
+
     def live_config(self):
         from google.genai import types
 
         kw: dict = dict(
             response_modalities=["AUDIO"],
-            system_instruction=localize_prompt(GEMINI_LIVE_INSTRUCTIONS),
+            system_instruction=localize_prompt(GEMINI_LIVE_INSTRUCTIONS) + self._speech_hint(),
             tools=[types.Tool(function_declarations=[types.FunctionDeclaration(
                 name=COMPUTER_TASK_TOOL["name"], description=COMPUTER_TASK_TOOL["description"],
                 parameters_json_schema=COMPUTER_TASK_TOOL["parameters"], behavior=types.Behavior.NON_BLOCKING)])],

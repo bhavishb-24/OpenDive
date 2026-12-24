@@ -352,7 +352,7 @@ MODES = [("saver", "Lowest cost", "Press, say one request, done. About half a ce
          ("balanced", "Balanced", "Live conversation, $0.05 per minute while you talk, and it stops by itself after two quiet "
           "minutes. The cheap model answers questions and works in connected apps; the precise one clicks."),
          ("best", "Best quality", "Live conversation that also watches your screen, $0.07 per minute. The model you chose "
-          "under OpenAI does everything.")]
+          "under AI does everything.")]
 
 
 class Cost(QWidget):
@@ -375,7 +375,8 @@ class Cost(QWidget):
                              settings._combo("daily_spend_cap_usd", self.LIMITS))))
         v.addWidget(label("What OpenDive does costs extra: roughly 2 to 8 cents for a task with clicking, usually less than one for a "
                           "question. Instant commands like “open Spotify” cost nothing but the voice. All of this is "
-                          "OpenDive's own estimate; OpenAI's bill counts.",
+                          "OpenDive's own estimate; the bill of your AI provider counts. With Claude and the others, these modes only change "
+                          "how you talk: the model you chose does all the work.",
                           "desc"))
         self._show()
 

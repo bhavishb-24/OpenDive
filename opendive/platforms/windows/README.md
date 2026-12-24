@@ -26,8 +26,11 @@ Settings → Help → Run check.
 | `desktop.py` | Work without clicking: windows, clipboard, reading and writing documents, web pages, PowerShell, speech. |
 | `app_icon.py`, `shortcuts.py` | Draws `opendive.ico`; desktop, Start menu and taskbar shortcuts. |
 | `theme.py` | Dark colours of the window. |
-| `speech.py` | The microphone in voice mode, volume, and hints about languages and names. |
-| `dictation.py` | "Lowest cost": records one request until you pause and has it transcribed. |
+| `speech.py` | The microphone in voice mode, volume, languages and names, yes / no / stop in many languages. |
+| `dictation.py` | Press, speak, done: records one request until you pause. |
+| `providers.py` | Claude, Grok, Mistral, Groq, DeepSeek, OpenRouter, Ollama, own address: addresses, prices, the check, errors in plain words. |
+| `more_engine.py` | Doing tasks with them: the shared element engine with the tools and the wording of Windows. |
+| `voices.py` | Who listens when the provider cannot, and which voice reads a reply. |
 | `spend.py` | Estimated cost per day and month (`spending.json`). The daily limit is `opendive/spend.py`. |
 | `privacy.py` | Blacks out private windows in every picture. |
 | `toolbox.py` | Offers all of the above to the action model. |
@@ -38,6 +41,32 @@ Settings → Help → Run check.
 Files on the PC: settings and API key in `%APPDATA%\opendive\config.toml`, log in `%LOCALAPPDATA%\OpenDive\opendive.log`.
 Connected apps are in the first folder too: `connections.json`, `connections.key` and `sign-ins`; only your Windows account can
 decrypt them.
+
+## Other AI companies
+
+`provider` in `[opendive]` is `openai`, `gemini`, `anthropic`, `xai`, `mistral`, `groq`, `deepseek`, `openrouter`, `ollama` or `custom`.
+The last eight have a table of their own; the environment variables `ANTHROPIC_API_KEY`, `XAI_API_KEY`, ... work as well.
+
+    [opendive]
+    provider = "anthropic"
+    voice_service = ""             # who listens: openai, groq, mistral, gemini; "" = whichever has a key
+    speech_language = "de,en"      # "" = the languages set up in Windows
+    reply_language = ""            # "" = the language of the request
+
+    [anthropic]
+    api_key = "..."
+    model = "claude-opus-5-6"
+
+    [custom]
+    base_url = "http://localhost:1234/v1"
+    model = "..."
+    price_in = 0.5                 # optional, USD per 1M tokens; without it OpenDive counts tokens
+    price_out = 1.5
+
+* The model has to see pictures and call tools. The lists come from the provider, because the names change often.
+* Prices are built in for Claude and Grok, and OpenRouter reports them. For the rest `daily_token_cap` is the limit, not the one in dollars.
+* Claude Opus 5.6 needs an account with the normal 30 days of data retention. If a Claude model declines a harmless request by mistake,
+  the API lets another Claude model answer (`fallbacks`, see `providers.py`).
 
 ## Good to know
 

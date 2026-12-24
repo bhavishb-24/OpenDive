@@ -246,6 +246,92 @@ def test_first_run_setup(setup_window, monkeypatch):
     assert load_config(path).settings_first_run_done
 
 
+@pytest.fixture
+def windows_config(monkeypatch):
+    from opendive import config
+
+    monkeypatch.setattr(config, "IS_WINDOWS", True)
+    for k in ("ANTHROPIC_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+
+
+def pick(combo, value):
+    combo.setCurrentIndex(combo.findData(value))
+
+
+def test_setup_with_claude(windows_config, setup_window, monkeypatch):
+    from opendive.config import load_config
+
+    ui, win, path, pump = setup_window
+    ob = win.setup
+    ob.show_step("key")
+    pick(ob.picker.combo, "anthropic")
+    assert load_config(path).provider == "openai" and "cannot hear" in ob.deaf.text() and not ob.next.isEnabled()
+
+    async def check(name, key, url, model):
+        return (key == "good", "Works" if key == "good" else "Claude did not accept the API key.", ["claude-opus-5-6", "claude-haiku-5-5"], "claude-opus-5-6")
+    monkeypatch.setattr(ui.providers, "check", check)
+    ob.key.edit.setText("bad")
+    ob.go(1)
+    pump(lambda: "did not accept" in ob.key.result.text())
+    assert ob.step == "key" and load_config(path).provider == "openai" and "anthropic" not in path.read_text(encoding="utf-8")
+    ob.key.edit.setText("good")
+    ob.go(1)
+    pump(lambda: ob.step == "permissions")
+    c = load_config(path)
+    assert c.provider == "anthropic" and c.providers["anthropic"] == {
+        "api_key": "good", "model": "claude-opus-5-6", "models": ["claude-opus-5-6", "claude-haiku-5-5"]}
+
+
+def test_the_ai_page(windows_config, setup_window, monkeypatch):
+    from opendive.config import load_config
+
+    ui, win, path, pump = setup_window
+    ui.save_provider(win.store, "anthropic", {"api_key": "k", "model": "claude-opus-5-6", "models": ["claude-haiku-5-5"]})
+    win.show_settings()
+    st = win.settings
+    st.open("ai")
+    assert st.ears.isHidden() and not st.own_models["openai"].isHidden()
+    pick(st.picker.combo, "anthropic")                                   # it has worked before: used at once
+    assert load_config(path).provider == "anthropic" and not st.ears.isHidden() and st.own_models["openai"].isHidden()
+    assert "needs a key of its own" in st.hears_note.text() and st.hears_box.isHidden()
+    pick(st.hears, "groq")
+    monkeypatch.setattr(ui.providers, "check_key", lambda name, key: (key == "g", "Key works"))
+    st.hears_field.edit.setText("g")
+    st.hears_field.check()
+    pump(lambda: load_config(path).providers.get("groq") == {"api_key": "g"})
+    pump(lambda: st.hears_note.text().startswith("Groq."))
+    tried = []
+
+    async def check(name, key, url, model):
+        tried.append(model)
+        return False, "This model cannot look at the screen. Choose another one.", ["claude-opus-5-6", "claude-haiku-5-5"], model
+    monkeypatch.setattr(ui.providers, "check", check)
+    f = st.picker.field
+    f.models.setCurrentIndex(1)
+    f.models.activated.emit(1)
+    pump(lambda: "cannot look" in f.result.text())
+    assert tried == ["claude-haiku-5-5"] and load_config(path).providers["anthropic"]["model"] == "claude-opus-5-6"
+    pick(st.picker.combo, "xai")                                         # no key yet: nothing changes
+    assert load_config(path).provider == "anthropic" and "as soon as" in st.picker.field.result.text()
+
+
+def test_several_languages(windows_config, setup_window):
+    from opendive.config import load_config
+
+    ui, win, path, _ = setup_window
+    win.show_settings()
+    ll = win.settings.findChild(ui.LanguageList)
+    for code in ("de", "hi", "de"):
+        ll._add(code)
+    assert load_config(path).speech_language == "de,hi"
+    next(b for b in ll.findChildren(ui.QPushButton) if b.text().startswith("German") and not b.isHidden()).click()
+    assert load_config(path).speech_language == "hi" and ll.chips.isVisibleTo(ll)
+    combos = {c.accessibleName(): c for c in win.settings.findChildren(ui.QComboBox)}
+    pick(combos["OpenDive answers in"], "fr")
+    assert load_config(path).reply_language == "fr"
+
+
 def test_settings_are_saved(setup_window):
     from opendive.config import load_config
 

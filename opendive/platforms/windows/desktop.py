@@ -393,19 +393,3 @@ def run_command(command: str, timeout: float = 60) -> str:
         return f"error: PowerShell did not start ({e})"
     out = r.stdout.decode("utf-8", "replace").strip()
     return (f"error (exit code {r.returncode}): " if r.returncode else "") + cut(out or "ok")
-
-
-# --------------------------------------------------------------------------- speech
-
-_voice = None
-
-
-def speak(text: str) -> None:
-    """The voice that comes with Windows: free. Call from one thread only."""
-    global _voice
-    import comtypes.client
-
-    if _voice is None:
-        w.com_init()
-        _voice = comtypes.client.CreateObject("SAPI.SpVoice", dynamic=True)
-    _voice.Speak(re.sub(r"[^\w\s.,;:!?'’\"()%$€£/+-]", "", text)[:600], 1 | 2)      # don't wait, stop the last sentence

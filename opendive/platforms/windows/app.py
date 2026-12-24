@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from ... import bus
-from ...config import Config, config_path, load_config
+from ...config import Config, config_path, has_key, load_config
 from . import privacy, process, quick
 from . import win32 as w
 
@@ -18,7 +18,7 @@ QUIET = "Your microphone is very quiet. Turn it up in the Windows sound settings
 SEARCH_USD = 0.01                                  # per web search, on top of the tokens
 
 # config keys that can change while OpenDive runs; anything else restarts it (takes about two seconds)
-LIVE_KEYS = {"close_to_tray", "settings_theme", "daily_spend_cap_usd", "daily_token_cap", "live_plan", "allow_commands", "speech_pause", "speech_language", "speech_words", "mic_cleanup", "input_device", "private_apps", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
+LIVE_KEYS = {"close_to_tray", "settings_theme", "daily_spend_cap_usd", "daily_token_cap", "live_plan", "allow_commands", "speech_pause", "speech_language", "reply_language", "speech_words", "mic_cleanup", "input_device", "private_apps", "speed", "action_model", "gemini_action_model", "models", "gemini_models", "settings_first_run_done"}
 
 
 def _shortcuts() -> None:
@@ -38,7 +38,7 @@ def icon_path() -> Path | None:
 def ensure_setup(cfg: Config) -> Config | None:
     """First run: open the setup window (its own process) and wait. None = closed without finishing."""
     def missing(c: Config) -> bool:
-        return not (c.gemini_api_key if c.provider == "gemini" else c.api_key)
+        return not has_key(c)
     if not missing(cfg) and cfg.settings_first_run_done:
         return cfg
     if process.spawn("settings", "--onboarding", wait=True).wait() != 0:
@@ -107,9 +107,14 @@ class App:
                 super().toast(text)
                 self.link.say("note", text)
 
+        from .speech import teach_other_languages
+
+        teach_other_languages()                    # yes, no and stop
         privacy.names = list(cfg.private_apps)     # before the first picture is taken
         self.cfg = cfg
         self.dictation = self._test = None
+        self._ears = self._voice = None                 # client of the service that listens; the voice of Windows
+        self._no_voice: set[str] = set()                # languages the user was told Windows cannot speak yet
         self._waiting: dict[str, tuple[float, dict]] = {}
         self._window_env: dict[str, str] = {}
         self._settings = None
@@ -170,8 +175,15 @@ class App:
             if not self.dictation.active:
                 self.dictation = c
             self.dictation.toggle()
+        elif not self.backend.active and not self.backend.text_only and not self.backend.voice_provider:
+            self.ui.toast(self.no_ears())
         else:
             self.backend.toggle_session()
+
+    def no_ears(self) -> str:
+        from .providers import LABELS
+
+        return f"{LABELS.get(self.backend.provider)} cannot hear you. Type your request, or add a key for the voice under AI in the window"
 
     def stop(self) -> None:
         if self.backend.recorder.active:             # nothing of what was shown gets lost
@@ -219,8 +231,10 @@ class App:
 
     # -- "saver": one request per press instead of a live conversation
     def make_dictation(self):
+        from .voices import ears
+
         b = self.backend
-        if b.cfg.cost_mode != "saver" or b.provider != "openai" or b.text_only:
+        if b.text_only or not ears(b.cfg) or b.voice_provider and b.cfg.cost_mode != "saver":
             return None
         return self.recorder(self.on_dictation, self.on_speech)
 
@@ -240,13 +254,26 @@ class App:
                             *(a["name"] for a in self.connections.apps.values())])
 
     def transcribe(self, wav: bytes, seconds: float):
-        from . import speech
-        from .dictation import transcribe
+        from . import speech, voices
         from .launcher import INDEX
 
         b = self.backend
-        return b.call(transcribe(b.client, wav, seconds, b.costs, speech.languages(b.cfg),
-                                 speech.clean_words([*self.names(), *speech.app_names(INDEX)])))
+        who = voices.ears(b.cfg)
+        words = speech.clean_words([*self.names(), *speech.app_names(INDEX)])
+
+        async def hear():
+            if self._ears is None:                       # made on the thread that uses it
+                self._ears = b.client if who == "openai" or not b.other else voices.client_for(b.cfg, who)
+            return await voices.hear(who, self._ears, wav, seconds, b.costs, speech.languages(b.cfg), words, b.cfg)
+        return b.call(hear())
+
+    def why(self, e: BaseException) -> str:
+        """What to tell the user when listening failed."""
+        from ...live import friendly_error
+        from . import providers, voices
+
+        who = voices.ears(self.backend.cfg)
+        return friendly_error(e) if who in ("openai", "") else providers.explain(who, e)
 
     def hear_test(self) -> None:
         """The Test button on the Voice page: what would OpenDive understand?"""
@@ -254,8 +281,10 @@ class App:
         tell = lambda text: self.link.update(heard=text)                   # noqa: E731
         if self._test is not None and self._test.active:
             return self._test.toggle()
-        if b.provider != "openai":
-            return tell("The test needs OpenAI.")
+        from .voices import ears
+
+        if not ears(b.cfg):
+            return tell(self.no_ears() + ".")
         if b.active or self.working() or self.dictation is not None and self.dictation.active:
             return tell("OpenDive is busy. Try again when it is done.")
         if self.over_limit():
@@ -270,9 +299,7 @@ class App:
                 try:
                     text = f.result()
                 except Exception as e:
-                    from ...live import friendly_error
-
-                    return tell(friendly_error(e))
+                    return tell(self.why(e))
                 tell((f"I heard: “{text}”" if text else "I didn't hear any words.") + (f" {QUIET}." if loud < speech.QUIET_MIC else ""))
             self.transcribe(data, seconds).add_done_callback(done)
         from . import speech
@@ -293,7 +320,6 @@ class App:
             self.ui.toast("No microphone. Check it under Voice in the OpenDive window")
 
     def on_speech(self, wav: bytes, seconds: float, loud: float = 1.0) -> None:
-        from ...live import friendly_error
         from .speech import QUIET_MIC
 
         if loud < QUIET_MIC:
@@ -305,18 +331,38 @@ class App:
             except Exception as e:
                 log.warning("transcription failed: %s", e)
                 self.on_dictation("failed")
-                return self.ui.toast(friendly_error(e))
+                return self.ui.toast(self.why(e))
             self.submit(text) if text else self.on_dictation("nothing")
         self.transcribe(wav, seconds).add_done_callback(done)
 
     def speak(self, text: str) -> None:
         from concurrent.futures import ThreadPoolExecutor
 
-        from . import desktop
+        from . import speech, voices
 
+        b = self.backend
+        lang = speech.guess(text, [x for x in (b.cfg.reply_language, *speech.languages(b.cfg)) if x])
+
+        def say():
+            try:
+                if self._voice is None:
+                    self._voice = voices.WindowsVoice()
+                if self._voice.say(text, lang):
+                    return
+            except Exception as e:
+                log.warning("the voice of Windows: %s", e)
+            if b.cfg.api_key and b.client is not None and b.voice_provider != "gemini" and b.provider != "gemini":
+                try:
+                    return b.call(voices.openai_says(b.client, text, b.cfg.voice, b.costs)).result(60)
+                except Exception as e:
+                    log.warning("the voice of OpenAI: %s", e)
+            if lang and lang not in self._no_voice:
+                self._no_voice.add(lang)
+                self.ui.toast(f"Windows has no voice for {speech.LANGUAGES.get(lang, 'this language')} yet. Add one in the Windows "
+                              "settings: Time & language, Speech, Add voices")
         if self._speaker is None:
             self._speaker = ThreadPoolExecutor(1, "speech")
-        self._speaker.submit(desktop.speak, text)
+        self._speaker.submit(say)
 
     # -- cost
     def over_limit(self) -> bool:
@@ -341,6 +387,31 @@ class App:
         if self._cost_ticks % 15 == 0:
             self.spend.save()
         self.link.update(spent=[round(self.spend.today(), 2), round(self.spend.month(), 2)])
+
+    def search(self):
+        """Claude and OpenAI can look things up on the web; the others get along with the browser."""
+        b = self.backend
+        if b.provider == "anthropic":
+            return self.claude_search
+        return self.web_search if b.provider == "openai" or b.other and b.cfg.api_key and b.voice_provider != "gemini" else None
+
+    async def claude_search(self, question: str) -> str:
+        from . import providers
+
+        b = self.backend
+        try:
+            await b.engine.client.ready()
+            r = await b.engine.client.client.messages.create(
+                model=b.active_model(), max_tokens=4000, messages=[{"role": "user", "content": question}],
+                tools=[{"type": "web_search_20260318", "name": "web_search", "max_uses": 3}],
+                system="Look this up. Answer in at most 150 words, with dates where they matter, and the source links.")
+        except Exception as e:
+            log.warning("web search failed: %s", e)
+            return "error: web search is not available; use the browser"
+        u, p = r.usage, providers.prices(b.cfg) or (0.0, 0.0, 0.0)
+        calls = getattr(getattr(u, "server_tool_use", None), "web_search_requests", 0) or 0
+        b.costs.add_extra(calls * SEARCH_USD + (u.input_tokens * p[0] + u.output_tokens * p[2]) / 1e6)
+        return "".join(x.text for x in r.content if x.type == "text").strip() or "nothing found"
 
     async def web_search(self, question: str) -> str:
         """Its own small request, so a key without this tool only loses the search."""
@@ -407,16 +478,20 @@ class App:
         self.connections = Connections(folder, on_change=lambda: self.link.update(apps=self.connections.public()), open_url=open_url)
         b = self.backend
         b.engine.toolbox = Toolbox(self.planner, self.connections, _start,                 # files.check_open comes first
-                                   quick=self.quick, search=self.web_search if b.provider == "openai" else None,
+                                   quick=self.quick, search=self.search(),
                                    commands=lambda: b.cfg.allow_commands, confirm=self.confirm_command, words=self.names,
-                                   speech_hint=lambda: speech.hint(b.cfg, self.names()))
+                                   speech_hint=lambda: speech.hint(b.cfg, self.names()), reply_rule=lambda: speech.reply_rule(b.cfg))
         if b.runner is not None and b.runner.fast is not None:
             b.runner.fast.planner = self.planner
         self.spend = Spend(folder / "spending.json")
         b.spend.on_state = self.spend_state
         self._cost_ticks, self._speaker = 0, None
         self.dictation = self.make_dictation()
-        self.link.update(voice="press" if self.dictation is not None else "live")
+        from .providers import LABELS
+        from .voices import ears
+
+        self.link.update(voice="press" if self.dictation is not None else "live" if b.voice_provider else "none",
+                         listens=LABELS.get(ears(b.cfg), ""), does=LABELS.get(b.provider, ""))
         self.backend.quiet_typing = True
         self.backend.extra_command = self.said
         self.publish_plans()
@@ -525,6 +600,10 @@ class App:
         b = self.backend
         if b.recorder.active or b._pending_skill is not None:        # "done", "call it ...": free, and nothing to repeat later
             return b.submit_text(text)
+        from ...safety import is_stop_command
+
+        if is_stop_command(text) and self.working() and not b.gate.waiting:      # "stop", "stopp", "para", ...
+            return b.stop_or_end()
         self._history = add_history(text)
         if self.costs_nothing(text) or not self.over_limit():
             self.backend.submit_text(text)
@@ -642,11 +721,23 @@ class App:
             b = self.backend
             if "speed" in diff and new.speed != b.cfg.speed:
                 b.set_speed(new.speed, persist=False)
+            if "providers" in diff:
+                rest = lambda c: {n: {k: v for k, v in t.items() if k not in ("model", "models")} for n, t in c.items()}      # noqa: E731
+                if rest(b.cfg.providers) == rest(new.providers):
+                    diff.discard("providers")                      # only another model: no need to start again
+                if b.other and b.provider == new.provider:
+                    from .providers import model as chosen
+
+                    wanted = chosen(new)
+                    if "providers" not in diff and wanted != b.active_model():
+                        b.set_model(wanted, persist=False)
+                    if "providers" not in diff:
+                        b.cfg.providers = new.providers
             model = new.gemini_action_model if b.provider == "gemini" else new.action_model
-            if model != b.active_model() and diff & {"action_model", "gemini_action_model"}:
+            if not b.other and model != b.active_model() and diff & {"action_model", "gemini_action_model"}:
                 b.set_model(model, persist=False)
             privacy.names = list(new.private_apps)
-            for k in ("allow_commands", "live_plan", "speech_pause", "speech_language", "speech_words", "mic_cleanup", "input_device"):
+            for k in ("allow_commands", "live_plan", "speech_pause", "speech_language", "reply_language", "speech_words", "mic_cleanup", "input_device"):
                 setattr(b.cfg, k, getattr(new, k))                 # used from the next time it listens
             b.cfg.models, b.cfg.gemini_models = new.models, new.gemini_models
             if diff - LIVE_KEYS:
@@ -693,6 +784,28 @@ class App:
             self.backend.shutdown()
             self.overlay.close()
         return self._restart
+
+
+def doctor_provider(cfg: Config, check, info) -> None:
+    """`opendive doctor` for the providers besides OpenAI and Gemini."""
+    import asyncio
+
+    from . import providers, voices
+
+    name = cfg.provider
+    who, s = providers.LABELS[name], providers.settings(cfg)
+    check(f"{who} is set up", providers.ready(cfg), "open the OpenDive window, page AI")
+    if name == "anthropic":
+        try:
+            import anthropic  # noqa: F401
+
+            check("python module anthropic", True)
+        except ImportError:
+            return check("python module anthropic", False, "run Install OpenDive.cmd again")
+    if providers.ready(cfg):
+        ok, text, _found, _m = asyncio.run(providers.check(name, str(s.get("api_key") or ""), str(s.get("base_url") or ""), providers.model(cfg)))
+        check(f"{who}: {providers.model(cfg)}", ok, text)
+    info("your voice is understood by", providers.LABELS.get(voices.ears(cfg), "nobody (no key for it), type your requests"))
 
 
 def run_gui(cfg: Config, text_only: bool, dry_run: bool, calibrate_only: bool = False, background: bool = False) -> int:

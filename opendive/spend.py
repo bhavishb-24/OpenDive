@@ -128,7 +128,14 @@ class SpendTracker:
 
     def status(self) -> SpendStatus:
         day = today(self.clock())
-        return status_for(read_usage(self.path, day), self.cap_usd, self.cap_tokens, self.by_tokens)
+        return self._judge(read_usage(self.path, day))
+
+    def _judge(self, usage: dict) -> SpendStatus:
+        st = status_for(usage, self.cap_usd, self.cap_tokens, self.by_tokens)
+        if self.by_tokens and usage.get("usd"):        # Windows: the model has no known price, but the voice does
+            usd = status_for(usage, self.cap_usd, self.cap_tokens, False)
+            return usd if usd.fraction > st.fraction else st
+        return st
 
     def tick(self) -> SpendStatus:
         with self._lock:
@@ -144,7 +151,7 @@ class SpendTracker:
                     write_usage(u, self.path)
                 except OSError as e:
                     log.warning("could not save daily usage: %s", e)
-            st = status_for(u, self.cap_usd, self.cap_tokens, self.by_tokens)
+            st = self._judge(u)
             changed = st.state != self._state
             self._state = st.state
             if st.state == "warn" and self._warned_day == day:

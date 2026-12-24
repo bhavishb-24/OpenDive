@@ -14,7 +14,7 @@ from . import win32 as w
 log = logging.getLogger("opendive.windows")
 
 APP_ID = "OpenDive.OpenDive"
-VERSION = 9                                    # goes up with every download; shown in the window
+VERSION = 10                                   # goes up with every download; shown in the window
 VERSION_PROP = "OpenDiveVersion"               # on the hidden main window; versions before 5 have none
 MAIN_TITLE = "OpenDiveMain"                    # title of the hidden main window (see overlay.UiLoop)
 WM_SHOW = w.WM_APP + 2                         # posted by a second launch: "wake up and listen"

@@ -19,11 +19,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import time
 import uuid
 from typing import Any, Callable
 
-from . import bus
+from . import bus, safety
 from .config import Config
 from .engine import ActionEngine, TaskResult
 from .host import localize_prompt
@@ -139,15 +140,18 @@ class LinkError(RuntimeError):
 _webrtc_blocked = False    # remembered until the app restarts, so only the first start waits for the timeout
 
 
+_PAGE = "AI" if sys.platform == "win32" else "OpenAI"       # where the key is
+
+
 def friendly_error(e: BaseException) -> str:
     """What to tell the user when a session cannot start."""
     status = getattr(e, "status_code", None) or getattr(getattr(e, "response", None), "status_code", None)
     text = str(e)
     low = text.lower()
     if "insufficient_quota" in low or "billing" in low or "exceeded your current quota" in low:
-        return "Your OpenAI account has no credits left. Add some under Settings > OpenAI > Credits."
+        return f"Your OpenAI account has no credits left. Add some under Settings > {_PAGE} > Credits."
     if status == 401 or "invalid_api_key" in low:
-        return "OpenAI did not accept the API key. Check it under Settings > OpenAI."
+        return f"OpenAI did not accept the API key. Check it under Settings > {_PAGE}."
     if status in (403, 404) or "model_not_found" in low:
         return "This OpenAI key has no access to the voice model. Check its project and permissions."
     if status == 429:
@@ -193,6 +197,8 @@ class LiveSession:
         self._reply_timer = None
         self._cmd_timer = None
         self._answer_timer = None
+        self._stop_timer = None
+        self._said, self._said_at = "", 0.0                          # the sentence being spoken
         self._sinks: list[asyncio.Task] = []
         self._own_mic = mic_track is None
         self._make_mic: Callable[[], Any] | None = None
@@ -609,22 +615,30 @@ class LiveSession:
         if pending and self._try_command(pending):
             self.transcript.take_request()
 
+    def _check_other_stop(self) -> None:
+        if is_stop_command(self._said) and (self.engine.busy or self.voice is not None and self.voice.runner.busy):
+            self.stop_task(spoken=True)
+
     def _on_user_speech(self, delta: str) -> None:
         if self.on_command is not None:
             self._schedule(self._check_spoken_command, "_cmd_timer", 1.3)
         # stop words act locally and immediately (no round trip)
         recent = self.transcript.user_text[-60:]
         busy = self.engine.busy or (self.voice is not None and self.voice.runner.busy)
-        if busy and is_stop_command(delta.strip() or recent):
+        if busy and is_stop_command(delta.strip() or recent, whole=False):
             self.stop_task(spoken=True)
             return
+        if busy and safety.other_stop is not None:       # "para" is stop in Spanish, and also "for": wait for the end
+            self._said = (self._said if time.monotonic() - self._said_at < 1.5 else "") + delta
+            self._said_at = time.monotonic()
+            self._schedule(self._check_other_stop, "_stop_timer", 0.6)
         # yes/no for a pending confirmation: only speech since the question was asked counts
         gate = self.engine.gate
         if gate.waiting:
             if self._answer_epoch != gate.epoch:
                 self._answer_epoch, self._answer_buf = gate.epoch, ""
             self._answer_buf = (self._answer_buf + delta)[-120:]
-            if gate.pending is not None and gate.pending.category == "send" and parse_send_ok(self._answer_buf) is not False:
+            if gate.pending is not None and (gate.pending.category == "send" or safety.other_answer is not None) and parse_send_ok(self._answer_buf) is not False:
                 # "yes" may go on with "but say ...": a yes counts once the user has stopped talking
                 self._schedule(lambda: gate.offer_text(self._answer_buf), "_answer_timer", 0.9)
             else:

@@ -15,19 +15,26 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QCompleter, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QMainWindow, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from ... import __version__
-from ...config import model_label
+from ...config import model_label, persist_settings
 from ...settings_app import FONT_DIR, Store, validate_key
-from . import theme
+from . import providers, theme, voices
 from .hotkeys import accel_to_win, pretty_accel
 
 log = logging.getLogger("opendive.settings")
 
 KEYS_URL = "https://platform.openai.com/api-keys"
+GEMINI_URL = "https://aistudio.google.com/apikey"
+LABELS = providers.LABELS
+ABOUT = {"openai": "The complete one: it holds the conversation, sees the screen, clicks and types.",
+         "gemini": "Google's models, for the conversation and for the work."}
+UNPRICED = " OpenDive does not know its prices: it counts tokens instead of dollars, and what it really costs is in your account there."
+PRICES = {"anthropic": " If Claude declines a harmless request by mistake, another Claude model answers it.", "xai": "",
+          "openrouter": " OpenRouter reports what each request costs."}
 BILLING_URL = "https://platform.openai.com/settings/organization/billing/overview"
 VOICES = ("marin", "cedar", "alloy", "ash", "coral", "sage", "verse")
 EXAMPLES = ("“Open Spotify and play something relaxing”", "“Reply to this email and say Thursday works”",
@@ -226,30 +233,82 @@ def orb(size: int, ratio: float = 2.0) -> QPixmap:
 
 
 class KeyField(QWidget):
-    """Password-style key entry with a Check button and the result below. The key is saved once OpenAI accepted it."""
+    """Everything one AI service needs: key (or address), Check, the result, and the model. Saved once it has worked."""
 
-    def __init__(self, store: Store, bridge: Bridge, provider: str = "openai", on_valid=None):
+    def __init__(self, store: Store, bridge: Bridge, provider: str = "openai", on_valid=None, voice: bool = False, model: bool = True):
+        """voice: the key is only used to understand speech."""
         super().__init__()
-        self.store, self.bridge, self.provider, self.on_valid = store, bridge, provider, on_valid
+        self.store, self.bridge, self.provider, self.on_valid, self.voice = store, bridge, provider, on_valid, voice
+        self.p = providers.PROVIDERS.get(provider)
         self.name = "gemini_api_key" if provider == "gemini" else "api_key"
+        self.local = self.p is not None and self.p.local
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(8)
+        self.url = None
+        if provider in ("ollama", "custom"):
+            self.url = QLineEdit(providers.base_url(store.cfg, provider))
+            self.url.setPlaceholderText("Address, for example http://localhost:1234/v1")
+            self.url.setAccessibleName("Address")
+            self.url.textChanged.connect(lambda _t: self._changed())
+            self.url.returnPressed.connect(self.check)
+            v.addWidget(self.url)
         h = QHBoxLayout()
-        self.edit = QLineEdit(store.get(self.name) or "")
+        self.edit = QLineEdit(self._saved().get("api_key") or "")
         self.edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.edit.setPlaceholderText("Paste your key here (sk-…)" if provider == "openai" else "Paste your Gemini key")
+        self.edit.setPlaceholderText({"openai": "Paste your key here (sk-…)", "custom": "Key, if it needs one"}.get(
+            provider, f"Paste your {LABELS.get(provider)} key here"))
         self.edit.setAccessibleName("API key")
         self.edit.textChanged.connect(lambda _t: self._changed())
         self.edit.returnPressed.connect(self.check)
         self.show_btn = button("Show", self._toggle)
         h.addWidget(self.edit, 1)
         h.addWidget(self.show_btn)
+        if self.local:
+            self.edit.hide()
+            self.show_btn.hide()
         v.addLayout(h)
+        self.models = None
+        if self.p is not None and model and not voice:
+            self.models, self.model_row = Combo(), QWidget()
+            self.models.setAccessibleName("Model")
+            if provider in ("openrouter", "custom"):                      # too many to scroll, or no list at all
+                self.models.setEditable(True)
+                self.models.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+                self.models.completer().setFilterMode(Qt.MatchFlag.MatchContains)
+                self.models.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+                self.models.lineEdit().setPlaceholderText("Model: filled in when you press Check")
+            self._list_models()
+            self.models.activated.connect(lambda _i: self.check())
+            line = QHBoxLayout(self.model_row)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.addWidget(label("Model", "text", wrap=False))
+            line.addWidget(self.models, 1)
+            v.addWidget(self.model_row)
         self.result = label("", "info")
         v.addWidget(self.result)
         self.valid = False
         self.checking = False
+
+    def _saved(self) -> dict:
+        if self.p is None:
+            return {"api_key": self.store.get(self.name)}
+        return providers.settings(self.store.cfg, self.provider)
+
+    def _list_models(self) -> None:
+        known = [m for m in dict.fromkeys([str(self._saved().get("model") or ""), *(self._saved().get("models") or [])]) if m]
+        self.models.clear()
+        self.models.addItems(known)
+        self.models.setCurrentIndex(0 if known else -1)
+        self.model_row.setVisible(bool(known) or self.models.isEditable())
+
+    def links(self) -> list[QPushButton]:
+        if self.provider == "openai":
+            return [button("Create a key at platform.openai.com", lambda: open_uri(KEYS_URL), "link"),
+                    button("Add credits", lambda: open_uri(BILLING_URL), "link")]
+        url = GEMINI_URL if self.provider == "gemini" else self.p.keys_url
+        text = "Get Ollama" if self.local else f"Create a key at {url.split('/')[2]}" if url else ""
+        return [button(text, lambda: open_uri(url), "link")] if url else []
 
     def _toggle(self) -> None:
         hidden = self.edit.echoMode() == QLineEdit.EchoMode.Password
@@ -263,29 +322,157 @@ class KeyField(QWidget):
     def key(self) -> str:
         return "".join(self.edit.text().split()).strip("\"'")
 
+    def filled(self) -> bool:
+        return bool(self.key()) or self.url is not None and bool(self.url.text().strip())
+
+    def _asked(self) -> tuple:
+        return self.key(), self.url.text().strip() if self.url is not None else "", \
+            self.models.currentText().strip() if self.models is not None else ""
+
     def check(self) -> None:
-        key = self.key()
         if self.checking:
             return
-        if not key:
+        if not self.filled():
             set_state(self.result, "bad", "Paste your key first.")
             return
+        asked = key, url, model = self._asked()
         self.checking = True
-        set_state(self.result, "info", "Checking…")
+        set_state(self.result, "info", "Checking…" if not self.local else "Checking… a model on this PC may need a minute to start.")
+
+        def work():
+            if self.p is None:
+                return validate_key(self.provider, key, self.store.get("base_url"))
+            if self.voice:
+                return providers.check_key(self.provider, key)
+            import asyncio
+
+            return asyncio.run(providers.check(self.provider, key, url, model))
 
         def done(r):
             self.checking = False
-            if key != self.key():                 # edited while we were asking
+            if asked != self._asked():            # edited while we were asking
                 return set_state(self.result, "info", "")
-            ok, msg = (False, str(r)[:90]) if isinstance(r, Exception) else r
+            ok, msg = (False, str(r)[:90]) if isinstance(r, Exception) else r[:2]
             set_state(self.result, "ok" if ok else "bad", ("✓ " if ok else "") + msg)
-            if ok:
-                self.valid = True
+            if not ok:
+                if not isinstance(r, Exception) and len(r) > 2 and r[2] and self.models is not None:
+                    self._offer(r[2])             # the key is fine: let the user pick another model
+                return
+            self.valid = True
+            if self.p is None:
                 if key != self.store.get(self.name):
                     self.store.set(self.name, key)
-                if self.on_valid:
-                    self.on_valid()
-        in_background(self.bridge, lambda: validate_key(self.provider, key, self.store.get("base_url")), done)
+            else:
+                self._save(key, url, *r[2:])
+            if self.on_valid:
+                self.on_valid()
+        in_background(self.bridge, work, done)
+
+    def _offer(self, found: list[str]) -> None:
+        now = self.models.currentText()
+        self.models.clear()
+        self.models.addItems(list(dict.fromkeys([*([now] if now else []), *found])))
+        self.model_row.show()
+
+    def _save(self, key: str, url: str, found: list[str] = (), model: str = "") -> None:
+        new = {"api_key": key} if key else {}
+        if url and url != self.p.base_url or "base_url" in self._saved():
+            new["base_url"] = url
+        if model:
+            new.update(model=model, models=list(dict.fromkeys([model, *found]))[:400])
+        save_provider(self.store, self.provider, new)
+        if self.models is not None:
+            self._list_models()
+
+
+def save_provider(store: Store, name: str, values: dict) -> None:
+    now = store.cfg.providers.setdefault(name, {})
+    values = {k: v for k, v in values.items() if now.get(k) != v}
+    if values:
+        now.update(values)
+        try:
+            persist_settings(values, store.path, table=name)
+        except Exception as e:
+            log.warning("could not save the settings of %s: %s", name, e)
+
+
+def usable(store: Store, name: str) -> bool:
+    return providers.ready(store.cfg, name) if name in providers.PROVIDERS else bool(
+        store.get("gemini_api_key" if name == "gemini" else "api_key"))
+
+
+class ProviderPicker(QWidget):
+    """Which AI does the work, and its key. The choice counts from the moment its key has worked."""
+
+    changed = Signal()                             # something was typed or another provider is shown
+    chosen = Signal(str)                           # this one is used now
+
+    def __init__(self, store: Store, bridge: Bridge, on_valid=None):
+        super().__init__()
+        self.store, self.bridge, self.on_valid = store, bridge, on_valid
+        self.fields: dict[str, KeyField] = {}
+        self.combo = Combo()
+        self.combo.setAccessibleName("AI provider")
+        for n, text in (("openai", "OpenAI"), ("gemini", "Gemini"), *((p.name, p.label) for p in providers.PROVIDERS.values())):
+            self.combo.addItem(text, n)
+        self.about = label("", "desc")
+        self.box = QVBoxLayout()
+        self.links = QHBoxLayout()
+        self.links_box = QWidget()
+        self.links_box.setLayout(self.links)
+        self.links.setContentsMargins(0, 0, 0, 0)
+        self.combo.setCurrentIndex(max(0, self.combo.findData(store.get("provider"))))
+        self.combo.currentIndexChanged.connect(lambda _i: self.show_provider(self.combo.currentData()))
+
+    @property
+    def name(self) -> str:
+        return self.combo.currentData()
+
+    @property
+    def field(self) -> KeyField:
+        return self.fields[self.name]
+
+    def layout_into(self, v: QVBoxLayout) -> None:
+        """The key field and its links; the caller places the combo box and `about`."""
+        v.addLayout(self.box)
+        v.addWidget(self.links_box)
+        self.show_provider(self.name)
+
+    def show_provider(self, name: str) -> None:
+        for f in self.fields.values():
+            f.hide()
+        f = self.fields.get(name)
+        if f is None:
+            f = self.fields[name] = KeyField(self.store, self.bridge, name, on_valid=lambda n=name: self._works(n))
+            f.edit.textChanged.connect(lambda _t: self.changed.emit())
+            if f.url is not None:
+                f.url.textChanged.connect(lambda _t: self.changed.emit())
+            self.box.addWidget(f)
+        f.show()
+        while self.links.count():
+            it = self.links.takeAt(0)
+            if it.widget():
+                it.widget().hide()
+                it.widget().deleteLater()
+        for b in f.links():
+            self.links.addWidget(b)
+        self.links.addStretch(1)
+        self.about.setText(ABOUT.get(name) or f.p.note + PRICES.get(name, UNPRICED if not f.local else ""))
+        self.about.setVisible(bool(self.about.text()))
+        if usable(self.store, name) and self.store.get("provider") != name:
+            self._use(name)
+        elif self.store.get("provider") != name:
+            set_state(f.result, "info", f"{LABELS[name]} is used as soon as this has worked once.")
+        self.changed.emit()
+
+    def _use(self, name: str) -> None:
+        self.store.set("provider", name)
+        self.chosen.emit(name)
+
+    def _works(self, name: str) -> None:
+        self._use(name)
+        if self.on_valid:
+            self.on_valid()
 
 
 class MicMeter(QObject):
@@ -351,7 +538,7 @@ class Onboarding(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(56, 36, 56, 28)
         self.pages = QStackedWidget()
-        self.key = KeyField(store, bridge, on_valid=lambda: self.show_step("permissions"))
+        self.picker = ProviderPicker(store, bridge, on_valid=lambda: self.show_step("permissions"))
         self.mic = MicMeter(store)
         for s in self.STEPS:
             self.pages.addWidget(getattr(self, f"_{s}")())
@@ -365,7 +552,7 @@ class Onboarding(QWidget):
         foot.addWidget(self.dots, 1)
         foot.addWidget(self.next)
         v.addLayout(foot)
-        self.key.edit.textChanged.connect(lambda _t: self._update())
+        self.picker.changed.connect(self._update)
         self.show_step("welcome")
 
     def _page(self, *items, spacing: int = 14) -> QWidget:
@@ -389,15 +576,23 @@ class Onboarding(QWidget):
                                 "how when you ask.", "text", True), spacing=18)
 
     def _key(self) -> QWidget:
-        links = QHBoxLayout()
-        links.addWidget(button("Create a key at platform.openai.com", lambda: open_uri(KEYS_URL), "link"))
-        links.addWidget(button("Add credits", lambda: open_uri(BILLING_URL), "link"))
-        links.addStretch(1)
-        return self._page(label("Paste your OpenAI API key", "hero"),
-                          label("OpenDive runs on your own API credits, for voice and for control. The cost of each session "
-                                "is shown next to the orb while you use it.", "text"),
-                          self.key, links,
-                          label(f"The key is stored only on this PC, in {self.store.display_path}, and sent only to OpenAI.", "desc"))
+        p = self.picker
+        who = QHBoxLayout()
+        who.addWidget(label("Which AI should do the work?", "text", wrap=False))
+        who.addWidget(p.combo, 1)
+        fields = QVBoxLayout()
+        fields.setSpacing(6)
+        p.layout_into(fields)
+        self.deaf = label("", "text")
+        return self._page(label("Connect your AI", "hero"),
+                          label("OpenDive runs on your own account with an AI company. If you are not sure, take OpenAI: one key does "
+                                "everything, and what it costs is shown while you use it.", "text"),
+                          who, p.about, fields, self.deaf,
+                          label(f"The key is stored only on this PC, in {self.store.display_path}, and sent only to the company it is from.", "desc"))
+
+    @property
+    def key(self) -> KeyField:
+        return self.picker.field
 
     def _permissions(self) -> QWidget:
         def allow(name):
@@ -431,7 +626,7 @@ class Onboarding(QWidget):
         h.addWidget(self.mic_btn)
         return self._page(
             label("What OpenDive may do", "hero"),
-            card(row("See your screen", "While a session is on, screenshots go to OpenAI so it can find what to click.", allow("screen")),
+            card(row("See your screen", "While it works, screenshots go to the AI you chose, so it can find what to click.", allow("screen")),
                  row("Use mouse and keyboard", "It acts on what you ask right away. It does not ask again before sending, buying or deleting.",
                      allow("control")), mic),
             label("Nothing is sent while OpenDive is paused. Press Esc twice to stop it at any moment.", "desc"))
@@ -489,7 +684,11 @@ class Onboarding(QWidget):
         i, s = self.pages.currentIndex(), self.step
         self.back.setVisible(i > 0)
         self.next.setText({"welcome": "Get started", "try": "Start OpenDive"}.get(s, "Continue"))
-        self.next.setEnabled({"key": bool(self.key.key()), "permissions": all(self.allowed.values())}.get(s, True))
+        name = self.picker.name
+        self.deaf.setText("" if name in ("openai", "gemini", "groq", "mistral") or voices.ears(self.store.cfg.merged(provider=name)) else
+                          f"{LABELS[name]} cannot hear. You can type to it right away; to talk, add a key for the voice later, in the window under AI.")
+        self.deaf.setVisible(bool(self.deaf.text()))
+        self.next.setEnabled({"key": self.key.filled(), "permissions": all(self.allowed.values())}.get(s, True))
         self.next.setDefault(True)
         self.dots.setText(" ".join(f'<span style="color:{theme.paint(c)}">●</span>'
                                    for c in ("#FF6B4A" if k == i else "#CFCDCB" for k in range(len(self.STEPS)))))
@@ -558,6 +757,63 @@ def accel_from_event(e) -> str | None:
     return "".join(mods) + name if set(mods) - {"<Shift>"} else None
 
 
+class LanguageList(QWidget):
+    """The languages the user speaks: add from a list, click one to take it away. None = automatic."""
+
+    def __init__(self, store: Store, about: str):
+        super().__init__()
+        from .speech import LANGUAGES
+
+        self.store, self.names = store, LANGUAGES
+        self.add = Combo()
+        self.add.addItem("Add a language…", "")
+        for code, name in sorted(LANGUAGES.items(), key=lambda x: x[1]):
+            self.add.addItem(name, code)
+        self.add.activated.connect(lambda i: self._add(self.add.itemData(i)))
+        self.automatic = about
+        self.note = label("", "desc")
+        w = row("Languages I speak", "", self.add)
+        w.layout().itemAt(0).layout().addWidget(self.note)
+        self.add.setAccessibleName("Add a language")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(w)
+        self.chips = QWidget()
+        self.flow = QGridLayout(self.chips)
+        self.flow.setContentsMargins(18, 0, 18, 13)
+        self.flow.setSpacing(8)
+        v.addWidget(self.chips)
+        self._show()
+
+    def codes(self) -> list[str]:
+        return [c for c in str(self.store.get("speech_language") or "").split(",") if c in self.names]
+
+    def _add(self, code: str) -> None:
+        self.add.setCurrentIndex(0)
+        if code and code not in self.codes():
+            self._save([*self.codes(), code])
+
+    def _save(self, codes: list[str]) -> None:
+        self.store.set("speech_language", ",".join(codes))
+        self._show()
+
+    def _show(self) -> None:
+        while self.flow.count():
+            it = self.flow.takeAt(0)
+            if it.widget():
+                it.widget().hide()
+                it.widget().deleteLater()
+        codes = self.codes()
+        for i, c in enumerate(codes):
+            b = button(f"{self.names[c]}  ×", lambda c=c: self._save([x for x in self.codes() if x != c]))
+            b.setAccessibleName(f"Remove {self.names[c]}")
+            self.flow.addWidget(b, i // 4, i % 4)
+        self.flow.setColumnStretch(4, 1)
+        self.chips.setVisible(bool(codes))
+        self.note.setText("Mix them as you like, even in one sentence. Click one to remove it." if codes else self.automatic)
+
+
 class Settings(QWidget):
     def __init__(self, store: Store, bridge: Bridge, run_setup, home: QWidget | None = None):
         super().__init__()
@@ -582,8 +838,8 @@ class Settings(QWidget):
             self.apps, self.routines, self.watch = Apps(home.do), Routines(home.do), WatchMe(home.do)
             pages = [("What to say", lambda: [Ideas(self._try)]), ("Apps", lambda: [self.apps]), ("Routines", lambda: [self.routines]),
                      ("Watch me", lambda: [self.watch]), *pages]
-        for name, build in (*pages, ("General", self._general), ("OpenAI", self._openai), ("Voice", self._voice),
-                            ("Speed", self._speed), ("Gemini", self._gemini), ("Help", self._help)):
+        for name, build in (*pages, ("General", self._general), ("AI", self._ai), ("Voice", self._voice),
+                            ("Speed", self._speed), ("Help", self._help)):
             self.nav.addItem(name)
             self.stack.addWidget(self._page(name, build()))
         self.nav.currentRowChanged.connect(self._show)
@@ -685,29 +941,86 @@ class Settings(QWidget):
                  row("Keep running when I close the window", "Off: closing the window quits OpenDive.",
                      self._check("close_to_tray")),
                  row("Look of this window", "", look),
-                 row("Replies", "Silent bubbles on the screen, spoken, or both.",
-                     self._combo("reply_mode", [("bubbles", "Bubbles"), ("voice", "Voice"), ("both", "Both")])),
                  row("Show the session cost", "Estimate next to the orb.", self._check("show_cost_pill")),
                  row("Size of the orb", "", self._combo("overlay_scale", [(0.85, "Small"), (1.0, "Normal"), (1.25, "Large"),
                                                                            (1.5, "Extra large")]))),
         ]
 
-    def _openai(self) -> list[QWidget]:
-        self.key = KeyField(self.store, self.bridge)
+    def _ai(self) -> list[QWidget]:
+        self.picker = p = ProviderPicker(self.store, self.bridge)
         box = QWidget()
         v = QVBoxLayout(box)
         v.setContentsMargins(18, 14, 18, 14)
-        v.addWidget(label("API key", "rowtitle"))
-        v.addWidget(self.key)
-        h = QHBoxLayout()
-        h.addWidget(button("Check and save", self.key.check))
-        h.addWidget(button("Manage keys", lambda: open_uri(KEYS_URL), "link"))
-        h.addWidget(button("Credits", lambda: open_uri(BILLING_URL), "link"))
-        h.addStretch(1)
-        v.addLayout(h)
-        return [card(box), card(row(
-            "Model that clicks and types", "Terra is the most accurate. Luna costs about a tenth.",
-            self._combo("action_model", [(m, model_label(m)) for m in self.store.get("models")])))]
+        v.setSpacing(8)
+        p.layout_into(v)
+        go = QHBoxLayout()
+        go.addWidget(button("Check and save", lambda: p.field.check()))
+        go.addStretch(1)
+        v.addLayout(go)
+        who = row("Who does the work", " ", p.combo)
+        texts = who.layout().itemAt(0).layout()
+        texts.itemAt(1).widget().hide()
+        texts.addWidget(p.about)
+        self.own_models = {
+            "openai": card(row("Model that clicks and types", "Terra is the most accurate. Luna costs about a tenth.",
+                               self._combo("action_model", [(m, model_label(m)) for m in self.store.get("models")]))),
+            "gemini": card(row("Model that clicks and types", "", self._combo(
+                "gemini_action_model", [(m, model_label(m)) for m in self.store.get("gemini_models")])))}
+        self.ears = self._ears()
+        p.changed.connect(self._show_ai)
+        self._show_ai()
+        return [card(who, box), *self.own_models.values(), self.ears]
+
+    def _ears(self) -> QWidget:
+        """Claude and the others cannot hear: who writes down what the user says?"""
+        self.hears = self._combo("voice_service", [("", "Automatic"), *((n, LABELS[n]) for n in voices.HEARS)])
+        self.hears_note = label("", "desc")
+        w = row("Who understands your voice", "", self.hears)
+        w.layout().itemAt(0).layout().addWidget(self.hears_note)
+        box = self.hears_box = QWidget()
+        self.hears_v = QVBoxLayout(box)
+        self.hears_v.setContentsMargins(18, 0, 18, 14)
+        self.hears_field = None
+        self.hears.currentIndexChanged.connect(lambda _i: self._show_ai())
+        both = QWidget()
+        v = QVBoxLayout(both)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(w)
+        v.addWidget(box)
+        return card(both)
+
+    def _show_ai(self) -> None:
+        name = self.picker.name
+        for n, c in self.own_models.items():
+            c.setVisible(n == name)
+        self.ears.setVisible(name in providers.PROVIDERS)
+        want = self.hears.currentData()
+        cfg = self.store.cfg.merged(provider=name)
+        who = voices.ears(cfg)
+        how = "You talk with it like in a call, and it passes your requests on. $0.05 per minute with OpenAI." \
+            if voices.talker(cfg) else "Press the shortcut, say one request, done."
+        self.hears_note.setText(f"{LABELS[who]}. {how}" if who else f"{LABELS[name]} cannot hear, so this needs a key of its own: OpenAI "
+                                "for a real conversation, Groq for the lowest price. Without one, type your requests.")
+        field = want if want and want != name else ""
+        if self.hears_field is not None and self.hears_field.provider != field:
+            self.hears_field.hide()
+            self.hears_v.removeWidget(self.hears_field)
+            self.hears_field.deleteLater()
+            self.hears_field = None
+            self.hears_go.hide()
+        if field and self.hears_field is None:
+            f = self.hears_field = KeyField(self.store, self.bridge, field, voice=True, on_valid=self._show_ai)
+            self.hears_v.addWidget(f)
+            self.hears_go = QWidget()
+            h = QHBoxLayout(self.hears_go)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(button("Check and save", lambda: self.hears_field.check()))
+            for b in f.links():
+                h.addWidget(b)
+            h.addStretch(1)
+            self.hears_v.addWidget(self.hears_go)
+        self.hears_box.setVisible(bool(field))
 
     def _voice(self) -> list[QWidget]:
         devices = [("", "Windows default")]
@@ -748,13 +1061,16 @@ class Settings(QWidget):
         wv.addWidget(words)
         words.setAccessibleName("Names and words it gets wrong")
         return [card(row("Microphone", "", mic), row("Level", "Say something, the bar should move.", bar), test), note,
-                card(row("Language", f"Automatic uses the languages set up in Windows ({mine}).",
-                         self._combo("speech_language", [("", "Automatic"), *sorted(LANGUAGES.items(), key=lambda x: x[1])])),
-                     row("When I pause", "Choose Wait longer if OpenDive cuts you off.",
+                card(LanguageList(self.store, f"Choose one or several and mix them as you like. Now automatic: {mine}, from Windows."),
+                     row("OpenDive answers in", "On the screen and aloud.", self._combo("reply_language", [
+                         ("", "The language I speak"), *sorted(LANGUAGES.items(), key=lambda x: x[1])])),
+                     row("Replies", "Silent bubbles on the screen, spoken, or both.",
+                         self._combo("reply_mode", [("bubbles", "Bubbles"), ("voice", "Voice"), ("both", "Both")]))),
+                card(row("When I pause", "Choose Wait longer if OpenDive cuts you off.",
                          self._combo("speech_pause", [("short", "Answer sooner"), ("normal", "Normal"), ("long", "Wait longer")])),
                      row("Reduce noise and echo", "Uses the filters of Windows and turns a quiet microphone up.",
                          self._check("mic_cleanup")), box),
-                card(row("Voice", "Used when replies are spoken.", self._combo("voice", [(v, v.capitalize()) for v in VOICES])),
+                card(row("Voice of OpenAI", "Used when replies are spoken in a conversation.", self._combo("voice", [(v, v.capitalize()) for v in VOICES])),
                      row("Connection", "Choose Backup if connecting fails, for example on a VPN or office network.",
                          self._combo("live_transport", [("auto", "Automatic"), ("websocket", "Backup")])),
                      row("Short acknowledgements", "A quick “on it” before longer tasks.", self._check("acknowledge_delegations")))]
@@ -768,20 +1084,6 @@ class Settings(QWidget):
                          self._combo("cursor_mode", [("snapback", "Hide it"), ("shared", "Show it")])),
                      row("Video encoder", "Graphics card is experimental; it falls back to the processor.",
                          self._combo("video_encoder", [("auto", "Processor"), ("hardware", "Graphics card")])))]
-
-    def _gemini(self) -> list[QWidget]:
-        key = KeyField(self.store, self.bridge, "gemini")
-        box = QWidget()
-        v = QVBoxLayout(box)
-        v.setContentsMargins(18, 14, 18, 14)
-        v.addWidget(label("Gemini API key", "rowtitle"))
-        v.addWidget(key)
-        h = QHBoxLayout()
-        h.addWidget(button("Check and save", key.check))
-        h.addStretch(1)
-        v.addLayout(h)
-        return [card(row("Powered by", "Gemini replaces OpenAI completely when selected.",
-                         self._combo("provider", [("openai", "OpenAI"), ("gemini", "Gemini")])), box)]
 
     def _help(self) -> list[QWidget]:
         from . import process

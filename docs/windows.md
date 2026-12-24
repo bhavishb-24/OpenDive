@@ -7,7 +7,7 @@
 2. Double-click **`Install OpenDive.cmd`**. It needs no administrator rights, installs Python if you don't have it,
    and adds OpenDive to the Start menu and the desktop. If Windows says it protected your PC, choose
    *More info → Run anyway*.
-3. The setup opens: paste your OpenAI API key, allow screen and mouse, done.
+3. The setup opens: choose your AI (OpenAI, Gemini, Claude, Grok, Mistral, ...), paste its API key, allow screen and mouse, done.
 4. The OpenDive window opens. Click **Start talking**, or type what you want done.
 
 | | |
@@ -24,7 +24,7 @@ where you left it. Move the mouse to take over at any moment.
 are in the window. To update, download the new version and run its
 installer; it stops and replaces the old one, whatever folder that is in. To remove it, run `install.ps1 -Uninstall`.
 
-Voice and actions are billed to **your** OpenAI account; the pill shows the running cost. OpenDive acts right away
+Voice and actions are billed to **your** account with the AI company you chose; the pill shows the running cost. OpenDive acts right away
 and **does not ask again before sending, paying or deleting**. Windows does not let it click in programs that run as
 administrator or in permission prompts.
 

@@ -15,6 +15,7 @@ pyopenssl<26.5; python_version < "3.11"   # aiortc 1.15 (the last one for 3.10) 
 skia-python>=87.6; sys_platform == "win32"
 comtypes>=1.4; sys_platform == "win32"
 PySide6-Essentials>=6.6; sys_platform == "win32"
+anthropic>=2.25,<3; sys_platform == "win32"      # Claude
 mcp>=2.4,<3; sys_platform == "win32"          # connected apps
 pypdf>=5; sys_platform == "win32"              # reading PDFs
 

@@ -19,14 +19,23 @@ _PLAIN_YES = re.compile(r"(?:(?:yes|yeah|yep|yup|sure|ok|okay|please|go ahead|do
                         r"[\s,.!]*)+", re.I)
 _STOP = re.compile(r"\b(stop|cancel|abort|halt|never ?mind|that'?s enough|quit it)\b", re.I)
 
+other_answer = None        # Windows: yes / no in more languages, see platforms/windows/speech.py: text -> True | False | None
+other_stop = None          # ... and stop: text -> bool
+
+
+def _elsewhere(t: str) -> bool | None:
+    return other_answer(t) if other_answer is not None else None
+
+
 def parse_confirmation(text: str) -> bool | None:
     """'yes, send it' -> True; 'no wait' -> False; unrelated -> None. 'No' wins ties."""
     t = (text or "").strip()
     if not t:
         return None
-    if _NO.search(t):
+    other = _elsewhere(t)
+    if _NO.search(t) or other is False:
         return False
-    if _YES.search(t):
+    if _YES.search(t) or other:
         return True
     return None
 
@@ -34,14 +43,16 @@ def parse_confirmation(text: str) -> bool | None:
 def parse_send_ok(text: str) -> bool | None:
     """Stricter than parse_confirmation: 'yes but say i'm late' and 'send it to dad' are not a yes to what is shown."""
     t = (text or "").strip()
-    if _NO.search(t):
+    other = _elsewhere(t)
+    if _NO.search(t) or other is False:
         return False
-    return True if _PLAIN_YES.fullmatch(t) else None
+    return True if _PLAIN_YES.fullmatch(t) or other else None
 
 
-def is_stop_command(text: str) -> bool:
+def is_stop_command(text: str, whole: bool = True) -> bool:
+    """whole: the text is a finished sentence; other languages are only looked at then."""
     t = (text or "").strip().lower()
-    return bool(t) and len(t) <= 40 and bool(_STOP.search(t))
+    return bool(t) and len(t) <= 40 and bool(_STOP.search(t) or whole and other_stop is not None and other_stop(t))
 
 
 @dataclass

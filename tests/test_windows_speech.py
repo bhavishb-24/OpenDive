@@ -185,3 +185,63 @@ def test_nearly_right_app_names(said, app):
     idx = AppIndex(app_paths={n: n for n in ("whatsapp", "excel", "powerpoint", "spotify", "discord", "teams", "steam", "sketch")})
     fa = parse_fast_windows(said, index=idx)
     assert (fa.steps[0][1][0] if fa else None) == app
+
+
+# ---- several languages
+
+def test_several_languages_and_the_language_of_the_answer():
+    c = Config(speech_language="de, hi,xx,de")
+    assert speech.languages(c) == ["de", "hi"]
+    text = speech.hint(c, [])
+    assert "German or Hindi" in text and "switch between languages" in text and "language of the user's latest request" in text
+    c.reply_language = "fr"
+    assert "Always answer the user in French" in speech.reply_rule(c)
+
+
+@pytest.mark.parametrize("text, lang", [
+    ("I opened Spotify for you.", "en"), ("Ich habe die Datei geöffnet und gespeichert.", "de"), ("J'ai ouvert le fichier pour vous.", "fr"),
+    ("He abierto el archivo para ti.", "es"), ("Ho aperto il file per te.", "it"), ("Abri o arquivo para você, está pronto.", "pt"),
+    ("Dosya şimdi açıldı ve hazır.", "tr"), ("Файл открыт.", "ru"), ("फ़ाइल खुल गई है।", "hi"), ("ファイルを開きました。", "ja"), ("文件已经打开。", "zh"),
+    ("파일을 열었습니다.", "ko"), ("تم فتح الملف.", "ar"), ("הקובץ נפתח.", "he"), ("เปิดไฟล์แล้ว", "th"), ("கோப்பு திறக்கப்பட்டது", "ta"),
+    ("Spotify", ""), ("Tệp đã được mở, bạn có thể xem.", "vi")])
+def test_the_language_of_a_text(text, lang):
+    assert speech.guess(text) == lang
+
+
+def test_the_languages_of_the_user_win_a_tie():
+    assert speech.guess("फ़ाइल", ["mr"]) == "mr" and speech.guess("Файл", ["uk"]) == "uk" and speech.guess("漢字", ["ja"]) == "ja"
+
+
+@pytest.fixture
+def other_languages(monkeypatch):
+    from opendive import safety, wording
+
+    monkeypatch.setattr(safety, "other_answer", None)
+    monkeypatch.setattr(safety, "other_stop", None)
+    monkeypatch.setattr(wording, "keeps_case", None)
+    speech.teach_other_languages()
+
+
+def test_yes_no_and_stop_in_other_languages(other_languages):
+    from opendive.safety import is_stop_command, parse_confirmation, parse_send_ok
+
+    for yes in ("Ja, bitte", "Oui !", "sí", "va bene", "да", "हाँ", "हाँ जी", "はい", "是的", "네", "نعم", "tak", "evet", "Ja, mach es", "yes"):
+        assert parse_confirmation(yes) is True, yes
+        assert parse_send_ok(yes) is True, yes
+    for no in ("Nein", "nein, warte", "non merci", "нет", "नहीं", "いいえ", "不要", "아니요", "لا", "nie", "hayır", "abbrechen", "no"):
+        assert parse_confirmation(no) is False, no
+        assert parse_send_ok(no) is False, no
+    for neither in ("ja aber schreib noch Grüße dazu", "si puedes cambia el título", "wie spät ist es", ""):
+        assert parse_send_ok(neither) is not True, neither
+    for stop in ("Stopp!", "hör auf", "arrête", "para", "стоп", "रुको", "止めて", "停", "그만", "توقف", "dur", "stop"):
+        assert is_stop_command(stop), stop
+    for not_stop in ("para mañana abre el calendario", "zeig mir, wo ich anhalten kann", "öffne Spotify"):
+        assert not is_stop_command(not_stop), not_stop
+
+
+def test_capital_letters_stay_in_other_languages(other_languages):
+    from opendive.wording import casual
+
+    assert casual("Ich habe die Datei geöffnet.") == "Ich habe die Datei geöffnet."
+    assert casual("Файл открыт") == "Файл открыт"
+    assert casual("I opened the file.").startswith("i opened")

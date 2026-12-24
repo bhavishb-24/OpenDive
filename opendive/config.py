@@ -28,7 +28,7 @@ except ModuleNotFoundError:  # Python 3.10
         _toml = None  # type: ignore
 
 EMBER = "#FF6B4A"
-PROVIDERS = ("openai", "gemini")
+PROVIDERS = ("openai", "gemini")       # Windows has more: platforms/windows/providers.py
 CURSOR_MODES = ("auto", "mpx", "snapback", "shared")
 IS_WINDOWS = sys.platform == "win32"
 # Windows reserves most Win+key shortcuts for itself; Ctrl+Shift+Space is also what ChatGPT's Skydive uses there
@@ -225,6 +225,7 @@ class Config:
 
     # --- v0.3 ------------------------------------------------------------------------
     provider: str = "gemini" if _MAC else "openai"      # "openai" | "gemini" (Gemini REPLACES OpenAI entirely when chosen)
+    providers: dict = field(default_factory=dict)       # Windows: {"anthropic": {"api_key", "model", ...}} from the [anthropic] ... tables
     gemini_api_key: str = ""            # or [gemini] api_key, or env GEMINI_API_KEY / GOOGLE_API_KEY
     gemini_live_model: str = "gemini-live-1"          # Live API (BidiGenerateContent, google-genai SDK)
     gemini_action_model: str = "gemini-helium"        # Computer Use tool (ENVIRONMENT_DESKTOP)
@@ -254,7 +255,9 @@ class Config:
     live_video: bool = True             # stream the screen to GPT-Live (+$0.02/min); the action model looks for itself
     live_end_idle_s: int = 0            # end the voice session after this long without use (0 = stay on standby)
     speech_pause: str = "normal"        # how long you may pause while speaking: "short" | "normal" | "long"
-    speech_language: str = ""           # Windows: two-letter code; "" = the languages set up in Windows
+    speech_language: str = ""           # Windows: two-letter codes ("de,en"); "" = the languages set up in Windows
+    voice_service: str = ""             # Windows: openai | groq | mistral | gemini listens when the provider cannot; "" = automatic
+    reply_language: str = ""            # Windows: two-letter code; "" = the language of the request
     speech_words: list = field(default_factory=list)      # Windows: names and words that are often misheard
     mic_cleanup: bool = True            # Windows: noise and echo filters, and turns a quiet microphone up
     allow_commands: bool = True         # Windows: PowerShell commands; each one is shown and asked for
@@ -370,6 +373,16 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
         for k, v in g.items():
             if k != "api_key" and ("gemini_" + k) in _FIELDS:
                 flat.setdefault("gemini_" + k, v)
+    more = _more_providers()
+    tables = {}
+    for name, p in more.items():
+        t = dict(raw[name]) if isinstance(raw.get(name), dict) else {}
+        if p.env and env.get(p.env):
+            t["api_key"] = env[p.env]
+        if "api_key" in t:
+            t["api_key"] = real_key(str(t["api_key"]))
+        if t:
+            tables[name] = t
     def put(k, v, src):
         try:
             data[k] = _coerce(k, v)
@@ -380,7 +393,7 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
     if "daily_limit_usd" in flat:                  # what the Windows port called it before 0.5
         flat.setdefault("daily_spend_cap_usd", flat["daily_limit_usd"])
     for k, v in flat.items():
-        if k in _FIELDS and k not in ("explicit", "prices_for", "load_warnings"):
+        if k in _FIELDS and k not in ("explicit", "prices_for", "load_warnings", "providers"):
             put(k, v, str(p))
     if env.get("OPENAI_API_KEY"):
         data["api_key"] = env["OPENAI_API_KEY"]
@@ -390,7 +403,7 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
     if gkey:
         data["gemini_api_key"] = gkey
     for name in _FIELDS:
-        if name in ("explicit", "prices_for", "load_warnings"):
+        if name in ("explicit", "prices_for", "load_warnings", "providers"):
             continue
         ev = env.get("OPENDIVE_" + name.upper())
         if ev is not None:
@@ -400,6 +413,7 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
             data[k] = real_key(data[k])
     explicit = frozenset(data)
     cfg = Config(**data)
+    cfg.providers = tables
     cfg.explicit = explicit
     cfg.load_warnings = warnings
     for w in warnings:
@@ -408,7 +422,7 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
         cfg.prices_for = cfg.action_model
     if cfg.speed not in SPEED_PROFILES:
         cfg.speed = "default"
-    if cfg.provider not in PROVIDERS:
+    if cfg.provider not in PROVIDERS and cfg.provider not in more:
         warnings.append(f"unknown provider {cfg.provider!r}; using openai")
         cfg.provider = "openai"
     if cfg.settings_theme not in ("system", "light", "dark"):
@@ -430,8 +444,20 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
     return cfg
 
 
+def _more_providers() -> dict:
+    if not IS_WINDOWS:
+        return {}
+    from .platforms.windows.providers import PROVIDERS as more
+
+    return more
+
+
 def has_key(cfg: "Config") -> bool:
     """Is there an API key for the selected provider?"""
+    if cfg.provider in _more_providers():
+        from .platforms.windows.providers import ready
+
+        return ready(cfg)
     return bool(cfg.gemini_api_key if cfg.provider == "gemini" else cfg.api_key)
 
 

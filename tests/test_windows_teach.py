@@ -131,6 +131,29 @@ def test_the_box_while_recording(tmp_path, monkeypatch):
     assert b.suggest("morning mail")[0][2] == "call it morning mail" and b.suggest("") == []
 
 
+def test_stop_said_or_typed_in_any_language(tmp_path, monkeypatch):
+    from opendive import safety, wording
+    from opendive.platforms.windows import speech
+
+    for m, n in ((safety, "other_answer"), (safety, "other_stop"), (wording, "keeps_case")):
+        monkeypatch.setattr(m, n, None)
+    speech.teach_other_languages()
+    a = app(tmp_path, monkeypatch)
+    busy, stops = [True], []
+    a.working, a.backend.runner = (lambda: busy[0]), None
+    a.backend.gate = types.SimpleNamespace(waiting=False)
+    a.backend.stop_or_end = lambda: stops.append(1)
+    for word in ("stop", "Stopp!", "para", "стоп", "रुको"):
+        a.submit(word)
+    assert len(stops) == 5 and a.sent == [] and not (tmp_path / "history.json").exists()
+    a.submit("open the para folder")
+    a.backend.gate.waiting = True                   # then it answers the question
+    a.submit("stop")
+    busy[0] = False
+    a.submit("stop")
+    assert len(stops) == 5 and a.sent == ["open the para folder", "stop", "stop"]
+
+
 # ---- requests
 
 class Apps:

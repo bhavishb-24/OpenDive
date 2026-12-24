@@ -27,9 +27,11 @@ def menu_items(backend, open_text: Callable, calibrate: Callable, settings: Call
     """The same menu as on Linux: action model, speed, start/stop, type, calibrate, settings, quit."""
     from ...config import model_info, model_label
 
-    gem = getattr(backend, "provider", "openai") == "gemini"
+    from .providers import LABELS
+
+    who = getattr(backend, "provider", "openai")
     out = [Item("Open OpenDive", show), Item()] if show is not None else []
-    out += [Item("Action model" + (" (Gemini)" if gem else ""))]
+    out += [Item("Action model" + (f" ({LABELS.get(who, who)})" if who != "openai" else ""))]
     for m in backend.model_list():
         info = model_info(m)
         out.append(Item(f"{info.label}  ({m})" if info else m, lambda m=m: backend.set_model(m),
@@ -43,7 +45,8 @@ def menu_items(backend, open_text: Callable, calibrate: Callable, settings: Call
         return f"\t{hotkeys[name]}" if hotkeys.get(name) else ""
     out.append(Item(("Stop listening" if backend.active else "Start listening") + key("listen"), backend.toggle_session))
     out.append(Item("Type a request…" + key("text"), open_text))
-    out.append(Item(f"Calibrate clicks for {model_label(backend.active_model())}", calibrate))
+    if not getattr(backend, "other", False):                 # those click on known elements: nothing to calibrate
+        out.append(Item(f"Calibrate clicks for {model_label(backend.active_model())}", calibrate))
     out.append(Item("Settings…", settings))
     out += [Item(), Item("Quit OpenDive", quit_)]
     return out

@@ -44,6 +44,12 @@ class CostMeter:
         if provider == "gemini":
             pin, pout = getattr(cfg, "price_gemini_in_per_m", 0.0), getattr(cfg, "price_gemini_out_per_m", 0.0)
             return cls(0.0, 0.0, 0.0, pin, pin, pout, 1.0, unpriced=not (pin or pout))
+        if provider != "openai":                       # Windows: another company clicks, OpenAI may still do the talking
+            from .platforms.windows.voices import live_prices
+            from .platforms.windows.providers import prices
+
+            p = prices(cfg)
+            return cls(*live_prices(cfg), *(p or (0.0, 0.0, 0.0)), 1.0, unpriced=p is None)
         pin, pcached, pout = action_prices(cfg)
         return cls(cfg.price_live_audio_per_min, cfg.price_live_video_per_min, cfg.price_live_standby_per_min,
                    pin, pcached, pout, 2.0 if cfg.fast_service_tier else 1.0)
@@ -117,5 +123,5 @@ class CostMeter:
         if self.unpriced:
             with self._lock:
                 tok = self.input_tokens + self.output_tokens
-            return f"Session · {tok / 1000:.1f}k tokens"
+            return f"Session · {tok / 1000:.1f}k tokens" + (f" + ${self.usd:.2f} for the voice" if not self.in_per_m and self.usd >= 0.005 else "")
         return f"Session cost · ${self.usd:.2f}"

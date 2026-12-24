@@ -59,13 +59,15 @@ NAMES = {t["name"] for t in (FIND, OPEN, REMIND, ROUTINE, DELETE, REMEMBER, APP,
 
 
 class Toolbox:
-    def __init__(self, planner, connections, open_path, quick=None, search=None, commands=None, confirm=desktop.ask_command, words=None, speech_hint=None):
+    def __init__(self, planner, connections, open_path, quick=None, search=None, commands=None, confirm=desktop.ask_command, words=None, speech_hint=None,
+                 reply_rule=None):
         """quick(text) -> label or None runs an instant command; search(question) looks it up; commands() -> allowed?
         confirm(command, purpose) -> bool shows a command exactly as it will run (blocking)."""
         self.confirm = confirm
         self.spoken = words or (lambda: [])                # names the user may say (speech.py)
         if speech_hint is not None:
             self.speech_hint = speech_hint                 # read by the voice session
+        self.reply_rule = reply_rule or str                # in which language to answer
         self.planner, self.connections, self.open_path = planner, connections, open_path
         self.quick, self.search, self.commands = quick, search, commands
 
@@ -109,6 +111,9 @@ class Toolbox:
             for a in c.apps.values():
                 names = [t["name"] for t in a["tools"]]
                 out.append(f"  - {a['name']}: " + ", ".join(names[:80]) + (" ..." if len(names) > 80 else ""))
+        rule = self.reply_rule()
+        if rule:
+            out.append(f"- {rule} quick_command only understands English: translate the command, not the names in it.")
         return "\n".join(out)
 
     async def call(self, name: str, args: dict, ask, guide: bool = False) -> tuple[str, bool]:
