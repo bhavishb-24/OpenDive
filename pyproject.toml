@@ -27,8 +27,8 @@ skia = ["skia-python>=87.6"]
 opencv = ["opencv-python-headless>=4.8"]
 ocr = ["pytesseract>=0.3.10"]
 grounding = ["opencv-python-headless>=4.8", "pytesseract>=0.3.10"]
-gemini = ["google-genai>=3.0"]
-all = ["skia-python>=87.6", "opencv-python-headless>=4.8", "pytesseract>=0.3.10", "google-genai>=3.0"]
+gemini = ["google-genai>=2.33"]          # 3.x needs Python 3.11; 2.33 is the last one for 3.10
+all = ["skia-python>=87.6", "opencv-python-headless>=4.8", "pytesseract>=0.3.10", "google-genai>=2.33"]
 test = ["pytest>=7"]
 
 [project.scripts]

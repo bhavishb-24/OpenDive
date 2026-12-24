@@ -14,5 +14,5 @@ tomli>=2.0; python_version < "3.11"
 # skia-python>=87.6            # Skydive-size overlay, animations and the app icon (apt: libegl1); fallback: cairo overlay
 # opencv-python-headless>=4.8  # icon/button boxes for set-of-marks; fast video scaling (v0.3)
 # pytesseract>=0.3.10          # OCR text boxes for set-of-marks (apt: tesseract-ocr)
-# google-genai>=3.0            # v0.3 Gemini provider (Gemini Live + Computer Use)
+# google-genai>=2.33           # v0.3 Gemini provider (Gemini Live + Computer Use)
 # or: pip install ".[all]"
