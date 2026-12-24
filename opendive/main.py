@@ -33,27 +33,31 @@ class Backend:
         from .annotations import AnnotationLayer
         from .capture import ScreenCapture
         from .costs import CostMeter
-        from .input import InputController, make_backend as make_input_backend
+        from .input import InputController
+        from .platforms import current
         from .safety import ConfirmationGate
+
+        plat = current()
 
         self.cfg, self.ui, self.text_only = cfg, ui, text_only
         self.provider = cfg.provider if cfg.provider in ("openai", "gemini") else "openai"
-        self.loop = asyncio.new_event_loop()
+        self.loop = getattr(plat, "new_event_loop", asyncio.new_event_loop)()
         self.thread = threading.Thread(target=self._run_loop, name="opendive-backend", daemon=True)
-        self.capture = ScreenCapture(fps=cfg.capture_fps, kind=cfg.capture_backend, monitor=cfg.monitor,
-                                     damage=cfg.capture_damage, idle_fps=2, exclude=ui.exclusion_rects).start()
+        self.capture = ScreenCapture(plat.make_capture_backend(cfg.capture_backend, cfg.monitor, cfg.capture_fps),
+                                     fps=cfg.capture_fps, damage=cfg.capture_damage, idle_fps=2,
+                                     exclude=ui.exclusion_rects).start()
         p = cfg.profile
         snapback = False
         if dry_run:
-            ib = make_input_backend("dry-run")
+            ib = plat.make_input_backend("dry-run")
         else:
             try:
-                from .cursor import make_cursor_backend
-
-                ib, snapback = make_cursor_backend(cfg.cursor_mode, cfg.cursor_fallback_apps)
+                ib, snapback = plat.make_cursor_backend(cfg.cursor_mode, cfg.cursor_fallback_apps)
             except Exception as e:
                 log.warning("cursor backend failed (%s); using the shared pointer", e)
-                ib = make_input_backend("auto")
+                ib = plat.make_input_backend("auto")
+        if hasattr(ib, "on_blocked"):
+            ib.on_blocked = lambda title: ui.toast(f"“{title[:40]}” runs as administrator, so Windows blocks OpenDive there")
         self.inp = InputController(ib, p.glide_ms, p.type_delay_ms, on_cursor=ui.agent_cursor, on_action=ui.action_pulse,
                                    snapback=snapback)
         self.annotations = AnnotationLayer(on_change=ui.redraw)
@@ -63,9 +67,7 @@ class Backend:
         snapper = None
         if cfg.use_atspi:
             try:
-                from .atspi import AccessibilitySnapper
-
-                snapper = AccessibilitySnapper()
+                snapper = plat.AccessibilitySnapper()
             except Exception:
                 snapper = None
         self.grounder = None
@@ -93,7 +95,8 @@ class Backend:
             from .fastpath import FastExecutor
             from .intents import IntentRunner
 
-            fast = FastExecutor(self.inp, cfg.browser) if cfg.fast_path else None
+            make_fast = getattr(plat, "make_fast_executor", FastExecutor)
+            fast = make_fast(self.inp, cfg.browser) if cfg.fast_path else None
             self.runner = IntentRunner(self.engine, fast, self.capture, ui)
         self.on_settings_changed = None          # GUI hook (tray radio items)
         ui.set_model(self.model_status())
@@ -619,7 +622,10 @@ def run_console(cfg: Config, text_only: bool, dry_run: bool) -> int:
 # --------------------------------------------------------------------------- doctor
 
 def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
+    from .platforms import current
+
     ok = True
+    platform_part = getattr(current(), "run_doctor", None)       # None: Linux, below
 
     def check(name, cond, hint=""):
         nonlocal ok
@@ -631,41 +637,23 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
 
     print(f"OpenDive {__version__} doctor")
     check("Python >= 3.10", sys.version_info >= (3, 10), "install python3.10+")
-    check("DISPLAY set", bool(os.environ.get("DISPLAY")), "run inside an X11 desktop session")
-    st = os.environ.get("XDG_SESSION_TYPE", "")
-    check(f"X11 session (XDG_SESSION_TYPE={st or '?'})", st in ("x11", ""),
-          "log out and pick an Xorg session at the login screen (Xubuntu/XFCE is X11 by default)")
-    # ---- desktop / window manager / compositor
-    from .desktop import compositor_advice, detect, enable_xfwm4_compositing
-
-    di = detect()
-    info("desktop", f"{di.desktop or '?'} (session {di.session or '?'}, window manager {di.wm or '?'})")
-    if di.is_xfce and di.xfwm4:
-        info("xfwm4 settings", ", ".join(f"{k}={v}" for k, v in di.xfwm4.items()))
-    if fix and not di.compositor and di.is_xfce:
-        done, msg = enable_xfwm4_compositing()
-        print(f"  [{'ok' if done else '!!'}] enable xfwm4 compositing: {msg}")
-        if done:
-            import time as _t
-
-            _t.sleep(1.0)
-            di = detect()
-    check(f"compositor running (transparent overlay){' - ' + di.compositor_name if di.compositor_name else ''}",
-          bool(di.compositor), compositor_advice(di) or "run a compositor")
-    if di.is_xfce and di.xfwm4.get("vblank_mode") not in (None, "auto", "off", "xpresent", "glx"):
-        info("xfwm4 vblank_mode", di.xfwm4.get("vblank_mode"))
-    info("tray", {"sni": "StatusNotifier host found -> AppIndicator icon",
-                  "xembed": "classic system tray (XFCE Status Tray / Notification Area) -> Gtk.StatusIcon",
-                  "none": "no tray found (add the Status Tray Plugin to your panel; everything is also on the pill "
-                          "right-click menu and hotkeys)"}.get(di.tray, di.tray or "?"))
+    if platform_part is not None:
+        platform_part(cfg, check, info)
+    else:
+        _doctor_linux_desktop(check, info, fix)
     if cfg.provider == "gemini":
         check("Gemini API key configured", bool(cfg.gemini_api_key), "export GEMINI_API_KEY=... or `opendive settings`")
     else:
-        check("API key configured", bool(cfg.api_key), f"export OPENAI_API_KEY=... or edit {config_path()}")
-    for mod, hint in (("gi", "sudo apt install python3-gi gir1.2-gtk-3.0 (and create the venv with --system-site-packages)"),
-                      ("cairo", "sudo apt install python3-gi-cairo"), ("Xlib", "pip install python-xlib"),
-                      ("mss", "pip install mss"), ("aiortc", "pip install aiortc"), ("av", "pip install av"),
-                      ("openai", "pip install -U openai"), ("sounddevice", "pip install sounddevice; sudo apt install libportaudio2")):
+        check("API key configured", bool(cfg.api_key), f"set it with `opendive settings` or edit {config_path()}")
+    modules = [("mss", "pip install mss"), ("aiortc", "pip install aiortc"), ("av", "pip install av"),
+               ("openai", "pip install -U openai"),
+               ("sounddevice", "pip install sounddevice" + ("" if platform_part else "; sudo apt install libportaudio2"))]
+    if platform_part is None:
+        modules = [("gi", "sudo apt install python3-gi gir1.2-gtk-3.0 (and create the venv with --system-site-packages)"),
+                   ("cairo", "sudo apt install python3-gi-cairo"), ("Xlib", "pip install python-xlib")] + modules
+    else:
+        modules += [("comtypes", "pip install comtypes"), ("PySide6", "pip install PySide6-Essentials")]
+    for mod, hint in modules:
         try:
             __import__(mod)
             check(f"python module {mod}", True)
@@ -675,53 +663,26 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
     from . import skin
     from .grounding import cv2_module, ocr_available
 
-    check("skia-python (premium overlay renderer)", skin.available(),
-          f"pip install skia-python (needs libegl1); basic cairo overlay is used meanwhile ({skin.unavailable_reason()[:80]})")
+    check("skia-python (overlay renderer)", skin.available(),
+          "pip install skia-python" + ("" if platform_part else " (needs libegl1); basic cairo overlay is used meanwhile")
+          + f" ({skin.unavailable_reason()[:80]})")
     if skin.available():
         tf = skin.typeface("medium")
         info("overlay font", tf.getFamilyName())
         emoji = skin._fallback_for(0x1F600, "bold")
         info("emoji font", emoji.getFamilyName() if emoji else "none (sudo apt install fonts-noto-color-emoji)")
     check("OpenCV (icon/button detection)", cv2_module() is not None, "pip install opencv-python-headless")
-    check("tesseract OCR (text marks)", ocr_available(), "sudo apt install tesseract-ocr && pip install pytesseract")
+    if platform_part is not None:
+        info("text recognition (tesseract, optional)", "found" if ocr_available() else
+             "not installed; button positions come from UI Automation (winget install UB-Mannheim.TesseractOCR)")
+    else:
+        check("tesseract OCR (text marks)", ocr_available(), "sudo apt install tesseract-ocr && pip install pytesseract")
     info("grounding", ", ".join(f"{m}: {grounding_mode(cfg, m)}" for m in cfg.models))
-    try:
-        from Xlib import display
-
-        d = display.Display()
-        check("XTEST extension", d.has_extension("XTEST"), "X server without XTEST; xdotool fallback will be used")
-        check("RECORD extension (double-Esc stop)", d.has_extension("RECORD"), "double-Esc unavailable; use the stop button / hotkey")
-        d.close()
-    except Exception as e:
-        check("connect to X server", False, str(e))
-    check("ffmpeg (capture fallback, VAAPI video)", shutil.which("ffmpeg") is not None, "sudo apt install ffmpeg")
-    # ---- v0.3
-    info("provider", cfg.provider + (f" (actions: {cfg.gemini_action_model}, live: {cfg.gemini_live_model})"
-                                    if cfg.provider == "gemini" else f" (actions: {cfg.action_model}, live: {cfg.live_model})"))
-    for tool, why in (("xinput", "OpenDive's own cursor (MPX)"), ("wmctrl", "fast-path window commands"),
-                      ("xdotool", "fast-path / input fallback"), ("xdg-open", "fast-path open URL"),
-                      ("pactl", "fast-path volume")):
-        check(f"{tool} ({why})", shutil.which(tool) is not None, f"sudo apt install {'pulseaudio-utils' if tool == 'pactl' else 'xdg-utils' if tool == 'xdg-open' else tool}")
-    from .videoenc import vaapi_available
-
-    ok_va, why_va = vaapi_available(cfg.vaapi_device)
-    info("video encoder", f"VAAPI hardware H.264 available" if ok_va else
-         f"software x264 (VAAPI: {why_va}; Intel: sudo apt install intel-media-va-driver i965-va-driver vainfo)")
-    if shutil.which("xinput"):
-        from .cursor import remove_stale_masters
-
-        n = remove_stale_masters()
-        if n:
-            info("own cursor", f"removed {n} stale OpenDive pointer(s) left by a crash")
-        if cfg.cursor_mode in ("auto", "mpx") and os.environ.get("DISPLAY"):
-            try:
-                from .cursor import MPXBackend
-
-                b = MPXBackend()
-                b.remove()
-                check("own cursor (MPX second pointer)", True)
-            except Exception as e:
-                check("own cursor (MPX second pointer)", False, f"{str(e)[:100]} -> snap-back mode is used instead")
+    if platform_part is None:
+        _doctor_linux_input(cfg, check, info)
+    else:
+        info("provider", cfg.provider + (f" (actions: {cfg.gemini_action_model}, live: {cfg.gemini_live_model})"
+                                         if cfg.provider == "gemini" else f" (actions: {cfg.action_model}, live: {cfg.live_model})"))
     for w in getattr(cfg, "load_warnings", []):
         check(f"config: {w}", False, f"fix it in {config_path()} or with `opendive settings`")
     if cfg.video_fps > 6 or cfg.capture_fps > 8:
@@ -768,6 +729,9 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
 
             lc = Calibration.load(calibration_path())
             legacy_ok = lc is not None and lc.model in ("", m)
+        if platform_part is not None:
+            info(f"click calibration for {m}", "done" if p.exists() or legacy_ok else "not needed (optional, tray menu)")
+            continue
         check(f"calibration for {m}", p.exists() or legacy_ok,
               f"runs automatically the first time you use it, or: opendive calibrate --action-model {m}")
     if overlay_test:
@@ -778,8 +742,82 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
     return 0 if ok else 1
 
 
+def _doctor_linux_desktop(check, info, fix: bool) -> None:
+    check("DISPLAY set", bool(os.environ.get("DISPLAY")), "run inside an X11 desktop session")
+    st = os.environ.get("XDG_SESSION_TYPE", "")
+    check(f"X11 session (XDG_SESSION_TYPE={st or '?'})", st in ("x11", ""),
+          "log out and pick an Xorg session at the login screen (Xubuntu/XFCE is X11 by default)")
+    # ---- desktop / window manager / compositor
+    from .desktop import compositor_advice, detect, enable_xfwm4_compositing
+
+    di = detect()
+    info("desktop", f"{di.desktop or '?'} (session {di.session or '?'}, window manager {di.wm or '?'})")
+    if di.is_xfce and di.xfwm4:
+        info("xfwm4 settings", ", ".join(f"{k}={v}" for k, v in di.xfwm4.items()))
+    if fix and not di.compositor and di.is_xfce:
+        done, msg = enable_xfwm4_compositing()
+        print(f"  [{'ok' if done else '!!'}] enable xfwm4 compositing: {msg}")
+        if done:
+            import time as _t
+
+            _t.sleep(1.0)
+            di = detect()
+    check(f"compositor running (transparent overlay){' - ' + di.compositor_name if di.compositor_name else ''}",
+          bool(di.compositor), compositor_advice(di) or "run a compositor")
+    if di.is_xfce and di.xfwm4.get("vblank_mode") not in (None, "auto", "off", "xpresent", "glx"):
+        info("xfwm4 vblank_mode", di.xfwm4.get("vblank_mode"))
+    info("tray", {"sni": "StatusNotifier host found -> AppIndicator icon",
+                  "xembed": "classic system tray (XFCE Status Tray / Notification Area) -> Gtk.StatusIcon",
+                  "none": "no tray found (add the Status Tray Plugin to your panel; everything is also on the pill "
+                          "right-click menu and hotkeys)"}.get(di.tray, di.tray or "?"))
+
+
+def _doctor_linux_input(cfg: Config, check, info) -> None:
+    try:
+        from Xlib import display
+
+        d = display.Display()
+        check("XTEST extension", d.has_extension("XTEST"), "X server without XTEST; xdotool fallback will be used")
+        check("RECORD extension (double-Esc stop)", d.has_extension("RECORD"), "double-Esc unavailable; use the stop button / hotkey")
+        d.close()
+    except Exception as e:
+        check("connect to X server", False, str(e))
+    check("ffmpeg (capture fallback, VAAPI video)", shutil.which("ffmpeg") is not None, "sudo apt install ffmpeg")
+    # ---- v0.3
+    info("provider", cfg.provider + (f" (actions: {cfg.gemini_action_model}, live: {cfg.gemini_live_model})"
+                                    if cfg.provider == "gemini" else f" (actions: {cfg.action_model}, live: {cfg.live_model})"))
+    for tool, why in (("xinput", "OpenDive's own cursor (MPX)"), ("wmctrl", "fast-path window commands"),
+                      ("xdotool", "fast-path / input fallback"), ("xdg-open", "fast-path open URL"),
+                      ("pactl", "fast-path volume")):
+        check(f"{tool} ({why})", shutil.which(tool) is not None, f"sudo apt install {'pulseaudio-utils' if tool == 'pactl' else 'xdg-utils' if tool == 'xdg-open' else tool}")
+    from .videoenc import vaapi_available
+
+    ok_va, why_va = vaapi_available(cfg.vaapi_device)
+    info("video encoder", f"VAAPI hardware H.264 available" if ok_va else
+         f"software x264 (VAAPI: {why_va}; Intel: sudo apt install intel-media-va-driver i965-va-driver vainfo)")
+    if shutil.which("xinput"):
+        from .cursor import remove_stale_masters
+
+        n = remove_stale_masters()
+        if n:
+            info("own cursor", f"removed {n} stale OpenDive pointer(s) left by a crash")
+        if cfg.cursor_mode in ("auto", "mpx") and os.environ.get("DISPLAY"):
+            try:
+                from .cursor import MPXBackend
+
+                b = MPXBackend()
+                b.remove()
+                check("own cursor (MPX second pointer)", True)
+            except Exception as e:
+                check("own cursor (MPX second pointer)", False, f"{str(e)[:100]} -> snap-back mode is used instead")
+
+
 def overlay_selftest(seconds: float = 3.0) -> dict:
     """Show the overlay for a few seconds and measure how many frames it really paints."""
+    from .platforms import platform_name
+
+    if platform_name() == "windows":
+        return _overlay_selftest_windows(seconds)
     try:
         import gi
 
@@ -808,10 +846,31 @@ def overlay_selftest(seconds: float = 3.0) -> dict:
         return {"fps": 0, "mode": "?", "renderer": "?", "error": str(e)[:160]}
 
 
+def _overlay_selftest_windows(seconds: float) -> dict:
+    try:
+        from .platforms.windows.overlay import WindowsOverlay, WindowsOverlayUi
+
+        o = WindowsOverlay()
+        ui = WindowsOverlayUi(o)
+        ui.set_status(bus.THINKING)
+        ui.toast("OpenDive overlay test")
+        o.loop.later(seconds, o.loop.quit)
+        o.loop.run()
+        res = {"fps": o.stats["draws"] / max(0.5, seconds - 0.5), "mode": o.stats["mode"], "renderer": "skia"}
+        o.close()
+        return res
+    except Exception as e:
+        return {"fps": 0, "mode": "?", "renderer": "?", "error": str(e)[:160]}
+
+
 # --------------------------------------------------------------------------- CLI
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="opendive", description="OpenDive - voice/text computer use for Ubuntu X11")
+    from .platforms import current
+
+    plat = current()
+    getattr(plat, "prepare_process", lambda: None)()
+    ap = argparse.ArgumentParser(prog="opendive", description="OpenDive - voice/text computer use for Windows and Ubuntu X11")
     ap.add_argument("command", nargs="?", default="run",
                     choices=["run", "calibrate", "doctor", "icon", "init-config", "version", "preview", "settings",
                              "migrate-config", "cleanup"])
@@ -825,6 +884,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--overlay", action="store_true", help="doctor: open the overlay for 3 s and measure its frame rate")
     ap.add_argument("--cpu", action="store_true", help="doctor: measure CPU use over 10 s")
     ap.add_argument("--onboarding", action="store_true", help="settings: start with the first-run setup")
+    ap.add_argument("--background", action="store_true", help="Windows: start quietly in the tray, listen on the shortcut")
     ap.add_argument("--debug", action="store_true")
     args = ap.parse_args(argv)
 
@@ -837,6 +897,7 @@ def main(argv: list[str] | None = None) -> int:
         cfg.action_model = args.action_model
     cfg.debug = args.debug
 
+    gui = getattr(plat, "run_gui", None)          # None: Linux, whose GTK app loop lives in this file
     if args.command == "version":
         print(__version__)
         return 0
@@ -850,6 +911,9 @@ def main(argv: list[str] | None = None) -> int:
             print(p)
         return 0
     if args.command == "doctor":
+        if args.cpu and gui is not None:
+            print("`--cpu` reads /proc and is Linux only; on Windows look at pythonw.exe in Task Manager.")
+            return 0
         if args.cpu:
             from .cpu import cpu_report
 
@@ -867,8 +931,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"removed {remove_stale_masters()} stale OpenDive cursor(s)")
         return 0
     if args.command == "settings":
-        from .settings_app import run_settings
-
+        run_settings = getattr(plat, "run_settings", None)
+        if run_settings is None:
+            from .settings_app import run_settings
         return run_settings(onboarding=args.onboarding)
     if args.command == "preview":
         from .preview import render_previews
@@ -885,6 +950,8 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as e:
                 print(f"(settings previews skipped: {e})", file=sys.stderr)
         return 0
+    if gui is not None and not args.console:
+        return _run_platform_gui(plat, gui, cfg, args)
     missing_key = (cfg.provider == "gemini" and not cfg.gemini_api_key) or (cfg.provider == "openai" and not cfg.api_key)
     if missing_key and os.environ.get("DISPLAY") and not args.console:
         try:                                     # first run without a key: open the setup window instead of failing
@@ -904,7 +971,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No OpenAI API key. export OPENAI_API_KEY=sk-..., run `opendive settings`, or edit {config_path()}",
               file=sys.stderr)
         return 2
-    if not os.environ.get("DISPLAY"):
+    if gui is None and not os.environ.get("DISPLAY"):
         print("DISPLAY is not set: OpenDive needs an X11 desktop session.", file=sys.stderr)
         return 2
     if args.console:
@@ -915,6 +982,23 @@ def main(argv: list[str] | None = None) -> int:
         print("PyGObject (python3-gi) not found; falling back to console text mode.", file=sys.stderr)
         return run_console(cfg, True, args.dry_run)
     return run_gui(cfg, args.text, args.dry_run, calibrate_only=args.command == "calibrate")
+
+
+def _run_platform_gui(plat, gui, cfg: Config, args) -> int:
+    """Platforms with their own app module (Windows): one instance, first-run setup, then the overlay."""
+    from .platforms.windows.process import acquire_single_instance
+
+    if not acquire_single_instance():
+        print("OpenDive is already running (look for the orb next to the clock).", file=sys.stderr)
+        return 0
+    ready = plat.ensure_setup(cfg)
+    if ready is None:
+        print("Setup was closed before it was finished. Start OpenDive again whenever you like.", file=sys.stderr)
+        return 0
+    if ready is not cfg:                          # re-apply the command line on top of the new settings
+        ready.speed = args.speed or ready.speed
+        ready.action_model = args.action_model or ready.action_model
+    return gui(ready, args.text, args.dry_run, calibrate_only=args.command == "calibrate", background=args.background)
 
 
 if __name__ == "__main__":

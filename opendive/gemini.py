@@ -33,19 +33,20 @@ from .engine import (BACKEND_PROMPT, CLICK_ELEMENT_TOOL, REFINE_PROMPT, ActionEn
 from .geometry import CoordinateMapper
 from .guide import GUIDE_TOOLS
 from .live import LIVE_INSTRUCTIONS, LiveSession
+from .platforms import localize
 from .safety import Risk
 
 log = logging.getLogger("opendive.gemini")
 
 NORM = 1000.0          # docs: "scale them from the normalized 1000x1000 coordinates" (values 0-999)
 
-GEMINI_PROMPT = BACKEND_PROMPT.replace("Coordinates you emit are pixels of the most recent screenshot. ", "").replace(
+GEMINI_PROMPT = localize(BACKEND_PROMPT.replace("Coordinates you emit are pixels of the most recent screenshot. ", "").replace(
     "with the computer tool", "with the computer use tool") + """
 
 ## Gemini specifics
 - Coordinates are on the normalized 0-999 grid of the most recent screenshot (0,0 top-left, 999,999 bottom-right).
 - This is a full Linux desktop (XFCE), not only a browser: use hotkey / press_key for shortcuts (ctrl+l, ctrl+t,
-  alt+left), and the app launcher (super) to open apps."""
+  alt+left), and the app launcher (super) to open apps.""")
 
 
 def _decl(tool: dict):
@@ -431,13 +432,14 @@ class GeminiActionEngine(ActionEngine):
                 await asyncio.to_thread(self.inp.keypress, ["Return"])
             return
         if t == "navigate":
-            import shutil
-            import subprocess
+            from .platforms import current
 
             url = a.get("url", "")
-            if url and shutil.which("xdg-open"):
-                subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
+            if url:
+                try:
+                    await asyncio.to_thread(current().open_target, url)
+                except Exception as e:
+                    log.warning("could not open %s: %s", url, e)
             return
         await super()._do_action(a, st)
 

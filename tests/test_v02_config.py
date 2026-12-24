@@ -52,7 +52,8 @@ def test_persist_settings_preserves_everything(tmp_path):
     assert 'api_key = "sk-secret"   # do not lose' in text and "# my settings" in text
     assert 'speed = "fastest"      # keep this comment' in text
     assert 'action_model = "gpt-6-luna"' in text and 'grounding = "marks"' in text and "video_fps = 8" in text
-    assert oct(os.stat(p).st_mode & 0o777) == "0o600"
+    if os.name == "posix":              # Windows: %APPDATA% is private through its ACL
+        assert oct(os.stat(p).st_mode & 0o777) == "0o600"
     c = load_config(p, env={})
     assert (c.api_key, c.action_model, c.speed, c.grounding) == ("sk-secret", "gpt-6-luna", "fastest", "marks")
 

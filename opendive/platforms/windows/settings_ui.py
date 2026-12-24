@@ -1,0 +1,813 @@
+"""First-run setup and the settings window for Windows (PySide6), its own process.
+
+Setup is four short screens: Welcome -> your OpenAI key -> Permissions -> Try it. Changes are written to config.toml at
+once; the running OpenDive picks them up by itself. Nothing Windows-only runs at import time, so the UI can be
+rendered (render_previews) and tested on any OS.
+"""
+from __future__ import annotations
+
+import logging
+import sys
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QMainWindow, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
+                               QVBoxLayout, QWidget)
+
+from ... import __version__
+from ...config import model_label
+from ...settings_app import FONT_DIR, Store, validate_key
+from .hotkeys import accel_to_win, pretty_accel
+
+log = logging.getLogger("opendive.settings")
+
+KEYS_URL = "https://platform.openai.com/api-keys"
+BILLING_URL = "https://platform.openai.com/settings/organization/billing/overview"
+VOICES = ("marin", "cedar", "alloy", "ash", "coral", "sage", "verse")
+EXAMPLES = ("“Open Spotify and play something relaxing”", "“Reply to this email and say Thursday works”",
+            "“What does this error mean?”")
+
+QSS = """
+* { color: #1D1D1F; }
+QWidget#page, QMainWindow, QScrollArea, QWidget#scroll { background: #F6F5F4; border: none; }
+QLabel { background: transparent; }
+QLabel#hero { font-size: 30px; font-weight: 700; }
+QLabel#title { font-size: 22px; font-weight: 700; }
+QLabel#text { font-size: 15px; color: #5F5F65; }
+QLabel#rowtitle { font-size: 14px; font-weight: 600; }
+QLabel#desc { font-size: 12px; color: #6E6E73; }
+QLabel#ok { font-size: 13px; font-weight: 600; color: #1E7E34; }
+QLabel#bad { font-size: 13px; font-weight: 600; color: #C5221F; }
+QLabel#info { font-size: 13px; color: #6E6E73; }
+QLabel#kbd { font-size: 15px; font-weight: 600; background: #FFFFFF; border: 1px solid #D9D7D5; border-bottom-width: 3px;
+             border-radius: 8px; padding: 7px 13px; }
+QLabel#example { font-size: 14px; background: #FFFFFF; border: 1px solid #E7E5E3; border-radius: 14px; padding: 9px 16px; }
+QFrame#card { background: #FFFFFF; border: 1px solid #E7E5E3; border-radius: 14px; }
+QFrame#line { background: #ECEAE8; min-height: 1px; max-height: 1px; border: none; margin-left: 18px; }
+QPushButton { font-size: 13px; font-weight: 600; background: #FFFFFF; border: 1px solid #D4D2D0; border-radius: 9px;
+              padding: 7px 15px; }
+QPushButton:hover { background: #F2F1F0; }
+QPushButton:focus { border: 2px solid #1D1D1F; padding: 6px 14px; }
+QPushButton:disabled { color: #A5A5AA; background: #EFEEED; border-color: #E4E2E0; }
+QPushButton#primary { font-size: 15px; color: #FFFFFF; background: #1D1D1F; border: 2px solid #1D1D1F; border-radius: 20px;
+                      padding: 9px 26px; }
+QPushButton#primary:hover { background: #3A3A3E; border-color: #3A3A3E; }
+QPushButton#primary:focus { border-color: #FF6B4A; }
+QPushButton#primary:disabled { background: #C9C7C5; border-color: #C9C7C5; color: #FFFFFF; }
+QPushButton#link { font-size: 13px; color: #B23A1C; background: transparent; border: none; padding: 4px; text-align: left; }
+QPushButton#link:hover, QPushButton#link:focus { text-decoration: underline; }
+QPushButton#on { color: #1E7E34; background: #E9F5EC; border-color: #BFE0C7; }
+QLineEdit, QComboBox { font-size: 14px; background: #FFFFFF; border: 1px solid #CFCDCB; border-radius: 9px; padding: 8px 11px;
+                       selection-background-color: #FFB7A5; }
+QLineEdit:focus, QComboBox:focus { border: 2px solid #FF6B4A; padding: 7px 10px; }
+QComboBox { min-width: 190px; padding: 6px 11px; }
+QComboBox::drop-down { border: none; width: 22px; }
+QComboBox QAbstractItemView { background: #FFFFFF; selection-background-color: #FFE3DB; selection-color: #1D1D1F; }
+QProgressBar { background: #E9E7E5; border: none; border-radius: 4px; max-height: 8px; min-height: 8px; }
+QProgressBar::chunk { background: #FF6B4A; border-radius: 4px; }
+QListWidget { background: #ECEAE8; border: none; border-right: 1px solid #DFDDDB; font-size: 14px; padding: 12px 8px; outline: none; }
+QListWidget::item { border-radius: 8px; padding: 9px 12px; margin: 1px 0; }
+QListWidget::item:hover { background: #E2E0DE; }
+QListWidget::item:selected { background: #1D1D1F; color: #FFFFFF; }
+QPlainTextEdit { background: #1D1D1F; color: #EDEDED; border-radius: 10px; padding: 8px; font-family: Consolas, monospace; font-size: 12px; }
+"""
+
+
+class Bridge(QObject):
+    """Results from worker threads, delivered on the UI thread."""
+
+    call = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.call.connect(lambda fn: fn())
+
+
+def in_background(bridge: Bridge, work, done) -> None:
+    def run():
+        try:
+            r = work()
+        except Exception as e:
+            log.exception("background work failed")
+            r = e
+        bridge.call.emit(lambda: done(r))
+    threading.Thread(target=run, daemon=True).start()
+
+
+# --------------------------------------------------------------------------- small widgets
+
+def label(text: str, name: str = "", center: bool = False, wrap: bool = True) -> QLabel:
+    lab = QLabel(text)
+    lab.setObjectName(name)
+    lab.setWordWrap(wrap)
+    if center:
+        lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    return lab
+
+
+def button(text: str, fn, name: str = "") -> QPushButton:
+    b = QPushButton(text)
+    b.setObjectName(name)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    b.clicked.connect(lambda *_: fn())
+    return b
+
+
+class Switch(QAbstractButton):
+    """On/off switch (a check box to keyboard and screen readers)."""
+
+    def __init__(self, on: bool, changed):
+        super().__init__()
+        self.setCheckable(True)
+        self.setChecked(on)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggled.connect(changed)
+
+    def sizeHint(self) -> QSize:
+        return QSize(48, 28)
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        track = QRectF(3, 3, 42, 22)
+        if self.hasFocus():
+            p.setPen(QPen(QColor("#1D1D1F"), 1.5))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(track.adjusted(-2, -2, 2, 2), 13, 13)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#E0502F" if self.isChecked() else "#8E8E93"))
+        p.drawRoundedRect(track, 11, 11)
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QRectF(25 if self.isChecked() else 5, 5, 18, 18))
+
+
+class Combo(QComboBox):
+    def paintEvent(self, e) -> None:
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor("#5F5F65"), 1.6))
+        x, y = self.width() - 18, self.height() / 2 - 2
+        p.drawPolyline([QPointF(x - 4, y), QPointF(x, y + 4), QPointF(x + 4, y)])
+
+    def wheelEvent(self, e) -> None:               # scrolling the page must not change a setting under the pointer
+        e.ignore()
+
+
+def set_state(widget: QWidget, name: str, text: str | None = None) -> None:
+    """Switch the QSS look of a widget."""
+    if text is not None:
+        widget.setText(text)
+    widget.setObjectName(name)
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+
+
+def row(title: str, desc: str = "", *widgets: QWidget) -> QWidget:
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(18, 13, 18, 13)
+    h.setSpacing(12)
+    v = QVBoxLayout()
+    v.setSpacing(2)
+    v.addWidget(label(title, "rowtitle"))
+    if desc:
+        v.addWidget(label(desc, "desc"))
+    h.addLayout(v, 1)
+    for x in widgets:
+        h.addWidget(x, 0, Qt.AlignmentFlag.AlignVCenter)
+    for x in widgets:
+        x.setAccessibleName(title)
+    return w
+
+
+def card(*rows: QWidget) -> QFrame:
+    f = QFrame()
+    f.setObjectName("card")
+    v = QVBoxLayout(f)
+    v.setContentsMargins(0, 0, 0, 0)
+    v.setSpacing(0)
+    for i, r in enumerate(rows):
+        if i:
+            line = QFrame()
+            line.setObjectName("line")
+            v.addWidget(line)
+        v.addWidget(r)
+    return f
+
+
+def orb(size: int, ratio: float = 2.0) -> QPixmap:
+    from ...icon import skia_orb_rgba
+
+    try:
+        a = skia_orb_rgba(int(size * ratio), tight=True).copy()
+        img = QImage(a.data, a.shape[1], a.shape[0], a.shape[1] * 4, QImage.Format.Format_RGBA8888).copy()
+    except Exception as e:                        # no skia: the window still has to work
+        log.warning("orb not drawn: %s", e)
+        img = QImage(1, 1, QImage.Format.Format_RGBA8888)
+        img.fill(0)
+    pm = QPixmap.fromImage(img)
+    pm.setDevicePixelRatio(ratio)
+    return pm
+
+
+class KeyField(QWidget):
+    """Password-style key entry with a Check button and the result below. The key is saved once OpenAI accepted it."""
+
+    def __init__(self, store: Store, bridge: Bridge, provider: str = "openai", on_valid=None):
+        super().__init__()
+        self.store, self.bridge, self.provider, self.on_valid = store, bridge, provider, on_valid
+        self.name = "gemini_api_key" if provider == "gemini" else "api_key"
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(8)
+        h = QHBoxLayout()
+        self.edit = QLineEdit(store.get(self.name) or "")
+        self.edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.edit.setPlaceholderText("Paste your key here (sk-…)" if provider == "openai" else "Paste your Gemini key")
+        self.edit.setAccessibleName("API key")
+        self.edit.textChanged.connect(lambda _t: self._changed())
+        self.edit.returnPressed.connect(self.check)
+        self.show_btn = button("Show", self._toggle)
+        h.addWidget(self.edit, 1)
+        h.addWidget(self.show_btn)
+        v.addLayout(h)
+        self.result = label("", "info")
+        v.addWidget(self.result)
+        self.valid = False
+        self.checking = False
+
+    def _toggle(self) -> None:
+        hidden = self.edit.echoMode() == QLineEdit.EchoMode.Password
+        self.edit.setEchoMode(QLineEdit.EchoMode.Normal if hidden else QLineEdit.EchoMode.Password)
+        self.show_btn.setText("Hide" if hidden else "Show")
+
+    def _changed(self) -> None:
+        self.valid = False
+        set_state(self.result, "info", "")
+
+    def key(self) -> str:
+        return "".join(self.edit.text().split()).strip("\"'")
+
+    def check(self) -> None:
+        key = self.key()
+        if self.checking:
+            return
+        if not key:
+            set_state(self.result, "bad", "Paste your key first.")
+            return
+        self.checking = True
+        set_state(self.result, "info", "Checking…")
+
+        def done(r):
+            self.checking = False
+            if key != self.key():                 # edited while we were asking
+                return set_state(self.result, "info", "")
+            ok, msg = (False, str(r)[:90]) if isinstance(r, Exception) else r
+            set_state(self.result, "ok" if ok else "bad", ("✓ " if ok else "") + msg)
+            if ok:
+                self.valid = True
+                if key != self.store.get(self.name):
+                    self.store.set(self.name, key)
+                if self.on_valid:
+                    self.on_valid()
+        in_background(self.bridge, lambda: validate_key(self.provider, key, self.store.get("base_url")), done)
+
+
+class MicMeter(QObject):
+    """Live input level from the chosen microphone; `state(text, ok)` reports what is wrong otherwise."""
+
+    level = Signal(float)
+    state = Signal(str, bool)
+
+    def __init__(self, store: Store):
+        super().__init__()
+        self.store, self.stream, self.running = store, None, False
+
+    def start(self) -> None:
+        if self.running:
+            return
+        self.running = True
+        threading.Thread(target=self._open, daemon=True).start()
+
+    def _open(self) -> None:
+        try:
+            import numpy as np
+            import sounddevice as sd
+
+            def cb(data, _n, _t, _status):
+                self.level.emit(min(1.0, float(np.sqrt(np.mean((data.astype(np.float32) / 32768) ** 2))) * 8))
+            dev = self.store.get("input_device") or None
+            s = sd.InputStream(samplerate=None, channels=1, dtype="int16", blocksize=0, device=dev, callback=cb)
+            s.start()
+            name = sd.query_devices(dev, "input")["name"]
+            if not self.running:                  # stopped while the device was opening
+                s.close()
+                return
+            self.stream = s
+            self.state.emit(name, True)
+        except Exception as e:
+            log.info("microphone: %s", e)
+            self.running = False
+            self.state.emit("No microphone available. Allow it in Windows settings, or type your requests instead.", False)
+
+    def stop(self) -> None:
+        self.running = False
+        s, self.stream = self.stream, None
+        if s is not None:
+            s.close()
+        self.level.emit(0.0)
+
+
+def open_uri(uri: str) -> None:
+    QDesktopServices.openUrl(QUrl(uri))
+
+
+# --------------------------------------------------------------------------- first-run setup
+
+class Onboarding(QWidget):
+    done = Signal()
+    STEPS = ("welcome", "key", "permissions", "try")
+
+    def __init__(self, store: Store, bridge: Bridge):
+        super().__init__()
+        self.setObjectName("page")
+        self.store, self.bridge = store, bridge
+        self.allowed = {"screen": False, "control": False}
+        v = QVBoxLayout(self)
+        v.setContentsMargins(56, 36, 56, 28)
+        self.pages = QStackedWidget()
+        self.key = KeyField(store, bridge, on_valid=lambda: self.show_step("permissions"))
+        self.mic = MicMeter(store)
+        for s in self.STEPS:
+            self.pages.addWidget(getattr(self, f"_{s}")())
+        v.addWidget(self.pages, 1)
+        foot = QHBoxLayout()
+        self.back = button("Back", lambda: self.go(-1))
+        self.dots = label("", center=True)
+        self.dots.setTextFormat(Qt.TextFormat.RichText)
+        self.next = button("Continue", lambda: self.go(1), "primary")
+        foot.addWidget(self.back)
+        foot.addWidget(self.dots, 1)
+        foot.addWidget(self.next)
+        v.addLayout(foot)
+        self.key.edit.textChanged.connect(lambda _t: self._update())
+        self.show_step("welcome")
+
+    def _page(self, *items, spacing: int = 14) -> QWidget:
+        w = QWidget()
+        w.setObjectName("page")
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(spacing)
+        v.addStretch(1)
+        for it in items:
+            v.addWidget(it) if isinstance(it, QWidget) else v.addLayout(it)
+        v.addStretch(2)
+        return w
+
+    def _welcome(self) -> QWidget:
+        pic = QLabel()
+        pic.setPixmap(orb(132))
+        pic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        return self._page(pic, label("Your computer, by voice", "hero", True),
+                          label("Say what you want done. OpenDive sees your screen, clicks and types for you, and shows you "
+                                "how when you ask.", "text", True), spacing=18)
+
+    def _key(self) -> QWidget:
+        links = QHBoxLayout()
+        links.addWidget(button("Create a key at platform.openai.com", lambda: open_uri(KEYS_URL), "link"))
+        links.addWidget(button("Add credits", lambda: open_uri(BILLING_URL), "link"))
+        links.addStretch(1)
+        return self._page(label("Paste your OpenAI API key", "hero"),
+                          label("OpenDive runs on your own API credits, for voice and for control. The cost of each session "
+                                "is shown next to the orb while you use it.", "text"),
+                          self.key, links,
+                          label(f"The key is stored only on this PC, in {self.store.display_path}, and sent only to OpenAI.", "desc"))
+
+    def _permissions(self) -> QWidget:
+        def allow(name):
+            b = button("Allow", lambda: None)
+
+            def click():
+                self.allowed[name] = not self.allowed[name]
+                on = self.allowed[name]
+                set_state(b, "on" if on else "", "✓ Allowed" if on else "Allow")
+                self._update()
+            b.clicked.connect(lambda *_: click())
+            return b
+        self.level = QProgressBar()
+        self.level.setRange(0, 100)
+        self.level.setTextVisible(False)
+        self.level.setFixedWidth(110)
+        self.mic_btn = button("Windows settings", lambda: open_uri("ms-settings:privacy-microphone"))
+        self.mic_btn.hide()
+        self.mic_note = label("Optional. You can also type your requests.", "desc")
+        self.mic.level.connect(lambda x: self.level.setValue(max(int(x * 100), int(self.level.value() * 0.8))))
+        self.mic.state.connect(self._mic_state)
+        mic = QWidget()
+        h = QHBoxLayout(mic)
+        h.setContentsMargins(18, 13, 18, 13)
+        t = QVBoxLayout()
+        t.setSpacing(2)
+        t.addWidget(label("Hear you", "rowtitle"))
+        t.addWidget(self.mic_note)
+        h.addLayout(t, 1)
+        h.addWidget(self.level)
+        h.addWidget(self.mic_btn)
+        return self._page(
+            label("What OpenDive may do", "hero"),
+            card(row("See your screen", "While a session is on, screenshots go to OpenAI so it can find what to click.", allow("screen")),
+                 row("Use mouse and keyboard", "It acts on what you ask right away. It does not ask again before sending, buying or deleting.",
+                     allow("control")), mic),
+            label("Nothing is sent while OpenDive is paused. Press Esc twice to stop it at any moment.", "desc"))
+
+    def _mic_state(self, text: str, ok: bool) -> None:
+        self.mic_note.setText(f"Say something, the bar should move. ({text})" if ok else text)
+        self.mic_btn.setVisible(not ok)
+        self.level.setVisible(ok)
+
+    def _try(self) -> QWidget:
+        def keys(accel_or_names, text):
+            h = QHBoxLayout()
+            h.setSpacing(6)
+            names = accel_or_names if isinstance(accel_or_names, list) else pretty_accel(accel_or_names).split("+")
+            for n in names:
+                h.addWidget(label(n, "kbd", wrap=False))
+            h.addSpacing(10)
+            h.addWidget(label(text, "text"), 1)
+            return h
+        ex = QVBoxLayout()
+        ex.setSpacing(8)
+        for e in EXAMPLES:
+            h = QHBoxLayout()
+            h.addWidget(label(e, "example", wrap=False))
+            h.addStretch(1)
+            ex.addLayout(h)
+        return self._page(label("You’re all set", "hero"), keys(self.store.get("hotkey"), "start or pause listening"),
+                          keys(self.store.get("text_hotkey"), "type instead of talking"), keys(["Esc", "Esc"], "stop at once"),
+                          label("Then just ask, for example:", "text"), ex)
+
+    # -- navigation
+    @property
+    def step(self) -> str:
+        return self.STEPS[self.pages.currentIndex()]
+
+    def show_step(self, step: str) -> None:
+        self.pages.setCurrentIndex(self.STEPS.index(step))
+        self.mic.start() if step == "permissions" else self.mic.stop()
+        if step == "key":
+            self.key.edit.setFocus()
+        self._update()
+
+    def go(self, d: int) -> None:
+        if d > 0 and self.step == "key" and not self.key.valid:
+            self.key.check()                       # continues by itself when the key works
+            return
+        i = self.pages.currentIndex() + d
+        if i >= len(self.STEPS):
+            self.store.set("settings_first_run_done", True)
+            self.done.emit()
+            return
+        self.show_step(self.STEPS[max(0, i)])
+
+    def _update(self) -> None:
+        i, s = self.pages.currentIndex(), self.step
+        self.back.setVisible(i > 0)
+        self.next.setText({"welcome": "Get started", "try": "Start OpenDive"}.get(s, "Continue"))
+        self.next.setEnabled({"key": bool(self.key.key()), "permissions": all(self.allowed.values())}.get(s, True))
+        self.next.setDefault(True)
+        self.dots.setText(" ".join(f'<span style="color:{"#FF6B4A" if k == i else "#CFCDCB"}">●</span>' for k in range(len(self.STEPS))))
+
+
+# --------------------------------------------------------------------------- settings
+
+class ShortcutButton(QPushButton):
+    """Click, then press the new shortcut."""
+
+    def __init__(self, store: Store, key: str):
+        super().__init__()
+        self.store, self.key, self.recording = store, key, False
+        self.clicked.connect(self._start)
+        self._show()
+
+    def _show(self) -> None:
+        self.setText(pretty_accel(self.store.get(self.key)))
+
+    def _start(self) -> None:
+        self.recording = True
+        self.setText("Press the new keys…")
+
+    def event(self, e) -> bool:                    # Tab & co. must not leave the button while recording
+        if self.recording and e.type() == QEvent.Type.KeyPress:
+            self.keyPressEvent(e)
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e) -> None:
+        if not self.recording:
+            return super().keyPressEvent(e)
+        if e.key() == Qt.Key.Key_Escape:
+            self.recording = False
+            return self._show()
+        accel = accel_from_event(e)
+        if accel is None:                          # only modifiers so far
+            return
+        try:
+            accel_to_win(accel)
+        except ValueError:
+            return self.setText("Add Ctrl, Alt or Win")
+        self.recording = False
+        self.store.set(self.key, accel)
+        self._show()
+
+    def focusOutEvent(self, e) -> None:
+        self.recording = False
+        self._show()
+        super().focusOutEvent(e)
+
+
+def accel_from_event(e) -> str | None:
+    """'<Control><Shift>space' for a key event with at least one of Ctrl/Alt/Win; None while incomplete."""
+    k, m = e.key(), e.modifiers()
+    if Qt.Key.Key_A <= k <= Qt.Key.Key_Z or Qt.Key.Key_0 <= k <= Qt.Key.Key_9:
+        name = chr(k).lower()
+    elif Qt.Key.Key_F1 <= k <= Qt.Key.Key_F24:
+        name = f"F{int(k) - int(Qt.Key.Key_F1) + 1}"
+    elif k == Qt.Key.Key_Space:
+        name = "space"
+    else:
+        return None
+    mods = [n for f, n in ((Qt.KeyboardModifier.ControlModifier, "<Control>"), (Qt.KeyboardModifier.AltModifier, "<Alt>"),
+                           (Qt.KeyboardModifier.ShiftModifier, "<Shift>"), (Qt.KeyboardModifier.MetaModifier, "<Super>")) if m & f]
+    return "".join(mods) + name if set(mods) - {"<Shift>"} else None
+
+
+class Settings(QWidget):
+    def __init__(self, store: Store, bridge: Bridge, run_setup):
+        super().__init__()
+        self.setObjectName("page")
+        self.store, self.bridge, self.run_setup = store, bridge, run_setup
+        self.mic = MicMeter(store)
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        self.nav = QListWidget()
+        self.nav.setFixedWidth(180)
+        self.nav.setAccessibleName("Settings sections")
+        self.stack = QStackedWidget()
+        for name, build in (("General", self._general), ("OpenAI", self._openai), ("Voice", self._voice),
+                            ("Speed", self._speed), ("Gemini", self._gemini), ("Help", self._help)):
+            self.nav.addItem(name)
+            self.stack.addWidget(self._page(name, build()))
+        self.nav.currentRowChanged.connect(self._show)
+        h.addWidget(self.nav)
+        h.addWidget(self.stack, 1)
+        self.nav.setCurrentRow(0)
+
+    def _show(self, i: int) -> None:
+        self.stack.setCurrentIndex(i)
+        self.mic.start() if self.nav.item(i).text() == "Voice" else self.mic.stop()
+
+    def _page(self, title: str, items: list[QWidget]) -> QScrollArea:
+        w = QWidget()
+        w.setObjectName("scroll")
+        v = QVBoxLayout(w)
+        v.setContentsMargins(28, 24, 28, 24)
+        v.setSpacing(14)
+        v.addWidget(label(title, "title"))
+        for it in items:
+            v.addWidget(it)
+        v.addStretch(1)
+        s = QScrollArea()
+        s.setWidgetResizable(True)
+        s.setWidget(w)
+        return s
+
+    # -- controls bound to config keys
+    def _check(self, key: str) -> Switch:
+        return Switch(bool(self.store.get(key)), lambda on: self.store.set(key, on))
+
+    def _combo(self, key: str, options: list[tuple[object, str]]) -> QComboBox:
+        c = Combo()
+        cur = self.store.get(key)
+        cur = "" if cur is None else cur
+        if cur not in [o[0] for o in options]:
+            options = [(cur, str(cur))] + options
+        for val, text in options:
+            c.addItem(text, val)
+        c.setCurrentIndex([o[0] for o in options].index(cur))
+        c.currentIndexChanged.connect(lambda i: self.store.set(key, c.itemData(i)))
+        return c
+
+    # -- pages
+    def _general(self) -> list[QWidget]:
+        from . import process
+
+        def set_auto(on: bool) -> None:
+            try:
+                process.set_autostart(on)
+            except Exception as e:
+                log.warning("autostart: %s", e)
+        auto = Switch(process.get_autostart(), set_auto)
+        return [
+            card(row("Start / pause listening", "", ShortcutButton(self.store, "hotkey")),
+                 row("Type a request", "", ShortcutButton(self.store, "text_hotkey")),
+                 row("Stop at once", "Press Esc twice, say “stop”, or click the stop button.")),
+            card(row("Start with Windows", "Waits quietly next to the clock until you press the shortcut.", auto),
+                 row("Replies", "Silent bubbles on the screen, spoken, or both.",
+                     self._combo("reply_mode", [("bubbles", "Bubbles"), ("voice", "Voice"), ("both", "Both")])),
+                 row("Show the session cost", "Estimate next to the orb.", self._check("show_cost_pill")),
+                 row("Size of the orb", "", self._combo("overlay_scale", [(0.85, "Small"), (1.0, "Normal"), (1.25, "Large"),
+                                                                           (1.5, "Extra large")]))),
+        ]
+
+    def _openai(self) -> list[QWidget]:
+        self.key = KeyField(self.store, self.bridge)
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(18, 14, 18, 14)
+        v.addWidget(label("API key", "rowtitle"))
+        v.addWidget(self.key)
+        h = QHBoxLayout()
+        h.addWidget(button("Check and save", self.key.check))
+        h.addWidget(button("Manage keys", lambda: open_uri(KEYS_URL), "link"))
+        h.addWidget(button("Credits", lambda: open_uri(BILLING_URL), "link"))
+        h.addStretch(1)
+        v.addLayout(h)
+        return [card(box), card(row(
+            "Model that clicks and types", "Terra is the most accurate. Luna costs about a tenth.",
+            self._combo("action_model", [(m, model_label(m)) for m in self.store.get("models")])))]
+
+    def _voice(self) -> list[QWidget]:
+        devices = [("", "Windows default")]
+        try:
+            import sounddevice as sd
+
+            api = sd.default.hostapi
+            devices += [(d["name"], d["name"]) for d in sd.query_devices()
+                        if d["max_input_channels"] > 0 and d["hostapi"] == api]
+        except Exception as e:
+            log.info("no audio devices: %s", e)
+        mic = self._combo("input_device", devices)
+        mic.currentIndexChanged.connect(lambda _i: (self.mic.stop(), QTimer.singleShot(300, self.mic.start)))
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setTextVisible(False)
+        bar.setFixedWidth(150)
+        note = label("", "desc")
+        self.mic.level.connect(lambda x: bar.setValue(max(int(x * 100), int(bar.value() * 0.8))))
+        self.mic.state.connect(lambda t, ok: note.setText("" if ok else t))
+        return [card(row("Microphone", "", mic), row("Level", "Say something, the bar should move.", bar)), note,
+                card(row("Voice", "Used when replies are spoken.", self._combo("voice", [(v, v.capitalize()) for v in VOICES])),
+                     row("Short acknowledgements", "A quick “on it” before longer tasks.", self._check("acknowledge_delegations")))]
+
+    def _speed(self) -> list[QWidget]:
+        return [card(row("Mode", "Default double-checks small targets. Fastest skips that.",
+                         self._combo("speed", [("default", "Default"), ("fastest", "Fastest")])),
+                     row("Start while I’m still talking", "“Open YouTube, and…” opens YouTube at once.", self._check("early_start")),
+                     row("Instant commands", "Apps, sites, scrolling, keys and volume without asking the model.", self._check("fast_path"))),
+                card(row("Mouse pointer", "Give it back puts your pointer where it was after every click.",
+                         self._combo("cursor_mode", [("snapback", "Give it back"), ("shared", "Leave it there")])),
+                     row("Video encoder", "Graphics card is experimental; it falls back to the processor.",
+                         self._combo("video_encoder", [("auto", "Processor"), ("hardware", "Graphics card")])))]
+
+    def _gemini(self) -> list[QWidget]:
+        key = KeyField(self.store, self.bridge, "gemini")
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(18, 14, 18, 14)
+        v.addWidget(label("Gemini API key", "rowtitle"))
+        v.addWidget(key)
+        h = QHBoxLayout()
+        h.addWidget(button("Check and save", key.check))
+        h.addStretch(1)
+        v.addLayout(h)
+        return [card(row("Powered by", "Gemini replaces OpenAI completely when selected.",
+                         self._combo("provider", [("openai", "OpenAI"), ("gemini", "Gemini")])), box)]
+
+    def _help(self) -> list[QWidget]:
+        from . import process
+
+        out = QPlainTextEdit()
+        out.setReadOnly(True)
+        out.setMinimumHeight(240)
+        out.hide()
+
+        def check():
+            import subprocess
+
+            out.show()
+            out.setPlainText("Checking…")
+            go.setEnabled(False)
+
+            def work():
+                p = subprocess.run([sys.executable, "-m", "opendive", "doctor"], capture_output=True, timeout=90,
+                                   stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                return (p.stdout + p.stderr).decode("utf-8", "replace")
+
+            def done(r):
+                go.setEnabled(True)
+                out.setPlainText(str(r))
+            in_background(self.bridge, work, done)
+        go = button("Run check", check)
+        return [card(row("Something not working?", "Checks the screen, mouse, microphone, shortcuts and your key.", go),
+                     row("First-run setup", "", button("Run again", self.run_setup)),
+                     row("Settings file", self.store.display_path,
+                         button("Open", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.path))))),
+                     row("Log file", str(process.log_path()),
+                         button("Open", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(process.log_path())))))),
+                out, label(f"OpenDive {__version__} · open source, GPL-3.0", "desc")]
+
+
+class Window(QMainWindow):
+    def __init__(self, store: Store | None = None, onboarding: bool = False):
+        super().__init__()
+        self.store, self.bridge = store or Store(), Bridge()
+        self.setWindowTitle("OpenDive")
+        ico = Path(__file__).with_name("opendive.ico")
+        self.setWindowIcon(QIcon(str(ico)) if ico.exists() else QIcon(orb(64, 1.0)))
+        self.closes_after_setup = onboarding
+        self.setup = self.settings = None
+        self.show_setup() if onboarding else self.show_settings()
+
+    def show_setup(self) -> None:
+        self.setup = Onboarding(self.store, self.bridge)
+        self.setup.done.connect(self._setup_done)
+        self._stop_mic()
+        self.settings = None
+        self.setCentralWidget(self.setup)
+        self.setMinimumSize(640, 600)
+        self.resize(700, 640)
+
+    def show_settings(self) -> None:
+        self.settings = Settings(self.store, self.bridge, self.show_setup)
+        self.setup = None
+        self.setCentralWidget(self.settings)
+        self.setMinimumSize(700, 520)
+        self.resize(820, 640)
+
+    def _setup_done(self) -> None:
+        self.close() if self.closes_after_setup else self.show_settings()
+
+    def _stop_mic(self) -> None:
+        for w in (self.setup, self.settings):
+            if w is not None:
+                w.mic.stop()
+
+    def closeEvent(self, e) -> None:
+        self._stop_mic()
+        super().closeEvent(e)
+
+
+def make_app() -> QApplication:
+    app = QApplication.instance() or QApplication(["OpenDive"])
+    app.setStyle("Fusion")                         # same look on every Windows version, readable in dark mode
+    for f in FONT_DIR.glob("*.ttf"):
+        QFontDatabase.addApplicationFont(str(f))
+    if hasattr(app, "styleHints") and hasattr(app.styleHints(), "setColorScheme"):
+        app.styleHints().setColorScheme(Qt.ColorScheme.Light)
+    font = QFont("Inter" if "Inter" in QFontDatabase.families() else "Segoe UI")
+    font.setPixelSize(14)
+    app.setFont(font)
+    app.setStyleSheet(QSS)
+    return app
+
+
+def run_settings(onboarding: bool = False) -> int:
+    app = make_app()
+    win = Window(onboarding=onboarding)
+    win.show()
+    win.raise_()
+    win.activateWindow()
+    return app.exec()
+
+
+def render_previews(out_dir: str | Path, config: Path) -> list[Path]:
+    """PNG of every screen, without a display (QT_QPA_PLATFORM=offscreen)."""
+    app = make_app()
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    made = []
+
+    def snap(w: Window, name: str) -> None:
+        for _ in range(5):
+            app.processEvents()
+        p = out / f"{name}.png"
+        w.grab().save(str(p))
+        made.append(p)
+    w = Window(Store(config), onboarding=True)
+    w.show()
+    for i, s in enumerate(Onboarding.STEPS, 1):
+        w.setup.show_step(s)
+        snap(w, f"setup-{i}-{s}")
+    w.show_settings()
+    for i in range(w.settings.nav.count()):
+        w.settings.nav.setCurrentRow(i)
+        snap(w, f"settings-{w.settings.nav.item(i).text().lower()}")
+    w.close()
+    return made

@@ -450,7 +450,7 @@ class OverlayScene:
         self._texts = [t for t in self._texts if t[1].value(now) > 0.01 or t is self._texts[-1]]
         texts = tuple((t[0], round(t[1].value(now), 2)) for t in self._texts)
         sig = (texts, round(L.pill.w, 1), round(self.stop_hover.value(now), 2), round(self.stop_press.value(now), 2),
-               round(op, 2), S, k)
+               round(op, 2), S, k, round(p.x, 1), round(p.y, 1))
         pill = L.pill
 
         def mk_pill():
@@ -464,7 +464,7 @@ class OverlayScene:
         # confirm buttons (OpenAI safety checks only)
         if L.yes is not None and L.no is not None:
             r = L.yes.union(L.no).inflate(SHADOW_PAD)
-            sig = ("confirm", round(op, 2), S)
+            sig = (round(r.x, 1), round(r.y, 1), round(op, 2), S)
             items.append(DrawItem("confirm", self._cached("confirm", sig, lambda: sk.render_sprite(
                 r.x, r.y, r.w, r.h, S, lambda cv: _paint_confirm(sk, cv, L, self.accent, op))), r))
 
@@ -472,7 +472,9 @@ class OverlayScene:
         if self.cost_label and L.cost is not None:
             c = L.cost
             r = c.inflate(SHADOW_PAD)
-            sig = (self.cost_label, round(c.w, 1), round(self.cost_x_hover.value(now), 2), round(op, 2), S, k)
+            # position included: the pill moves down while Yes / No is shown (it used to cover the buttons)
+            sig = (self.cost_label, round(c.w, 1), round(self.cost_x_hover.value(now), 2), round(op, 2), S, k,
+                   round(c.x, 1), round(c.y, 1))
             label = self.cost_label
             items.append(DrawItem("cost", self._cached("cost", sig, lambda: sk.render_sprite(
                 r.x, r.y, r.w, r.h, S, lambda cv: (cv.save(), _scale_about(cv, k, c, anchor=(c.x + c.w / 2, c.y)),
@@ -485,7 +487,7 @@ class OverlayScene:
             if ta > 0.01 and self.model_label:
                 tw = sk.measure(self.model_label, 11.5, "medium") + 16
                 tr = Rect(c.x + c.w / 2 - tw / 2, c.y + c.h + 6, tw, 22).inflate(10)
-                sig = (self.model_label, round(ta, 2), S)
+                sig = (self.model_label, round(ta, 2), S, round(tr.x, 1), round(tr.y, 1))
                 items.append(DrawItem("tooltip", self._cached("tooltip", sig, lambda: sk.render_sprite(
                     tr.x, tr.y, tr.w, tr.h, S, lambda cv: sk.paint_tooltip(cv, c.x + c.w / 2, c.y + c.h + 6,
                                                                           self.model_label, ta))), tr))

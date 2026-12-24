@@ -1,7 +1,7 @@
 """Platform layer: everything that touches the operating system lives behind these folders.
 
     platforms/linux    Ubuntu / X11 (working, maintained by the OpenDive core team)
-    platforms/windows  Windows 10/11 (port in progress)
+    platforms/windows  Windows 10/11 (working)
     platforms/macos    macOS (port in progress)
 
 The shared brain (models, early start, fast-path parsing, grounding, calibration maths, guide mode,
@@ -45,3 +45,12 @@ def current() -> ModuleType:
 def missing(mod: ModuleType) -> list[str]:
     """Names from base.REQUIRED that a platform package does not provide yet."""
     return [n for n in REQUIRED if not hasattr(mod, n)]
+
+
+def localize(text: str) -> str:
+    """Prompt text written for the Linux reference platform, in the running platform's words."""
+    try:
+        fn = getattr(current(), "localize_prompt", None)
+    except PlatformNotReady:
+        return text
+    return fn(text) if fn is not None else text

@@ -25,6 +25,7 @@ from typing import Any, Callable
 from . import bus
 from .config import Config
 from .engine import ActionEngine, TaskResult
+from .platforms import localize
 from .safety import is_stop_command
 
 log = logging.getLogger("opendive.live")
@@ -53,6 +54,8 @@ live video and can operate the computer through your backend.
 
 - Be brief and natural. One short sentence is usually enough. The user is busy watching their screen.
 """ + _LIVE_RULES
+
+LIVE_INSTRUCTIONS, LIVE_INSTRUCTIONS_VOICE = localize(LIVE_INSTRUCTIONS), localize(LIVE_INSTRUCTIONS_VOICE)
 
 MAX_APPEND_CHARS = 1800   # ~ < 500 tokens per append (docs limit)
 

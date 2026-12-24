@@ -37,6 +37,9 @@ def make_screen_track(capture, fps: int = 5, max_width: int = 1024, pointer_fn=N
     from aiortc import VideoStreamTrack
 
     from . import videoenc
+    from .platforms import current
+
+    make_encoder = current().make_video_encoder
 
     class ScreenTrack(VideoStreamTrack):
         kind = "video"
@@ -81,7 +84,7 @@ def make_screen_track(capture, fps: int = 5, max_width: int = 1024, pointer_fn=N
                         ptr = tuple(pointer_fn())
                     except Exception:
                         ptr = None
-                key = (frame.id, ptr, mw)
+                key = (frame.content_id, ptr, mw)
                 if (on_change and self._sent and key == self._last_key
                         and time.monotonic() - self._last_sent < keepalive_s):
                     self.stats["skipped"] += 1
@@ -109,7 +112,7 @@ def make_screen_track(capture, fps: int = 5, max_width: int = 1024, pointer_fn=N
 
         def _encode(self, frame, w, h, ptr, pts):
             t0 = time.monotonic()
-            ck = (frame.id, w, h)
+            ck = (frame.content_id, w, h)
             if self._yuv_cache[0] == ck:
                 yuv = self._yuv_cache[1].copy() if ptr is not None else self._yuv_cache[1]
             else:
@@ -123,7 +126,7 @@ def make_screen_track(capture, fps: int = 5, max_width: int = 1024, pointer_fn=N
             if self.enc is None or self._enc_key != (w, h):
                 if self.enc is not None:
                     self.enc.close()
-                self.enc = videoenc.make_encoder(self.encoder_mode if self.enc_name != "software" else "software",
+                self.enc = make_encoder(self.encoder_mode if self.enc_name != "software" else "software",
                                                  w, h, self.fps, device)
                 self.enc_name = self.enc.name
                 self._enc_key = (w, h)

@@ -18,6 +18,8 @@ before the model answers. Missing tesseract/OpenCV/AT-SPI just means fewer eleme
 from __future__ import annotations
 
 import logging
+import os
+import shutil
 import threading
 import time
 from collections import OrderedDict
@@ -99,6 +101,13 @@ def ocr_available() -> bool:
         try:
             import pytesseract  # type: ignore
 
+            if os.name == "nt" and not shutil.which("tesseract"):      # its installer does not touch PATH
+                for base in ("ProgramFiles", "LOCALAPPDATA"):
+                    exe = os.path.join(os.environ.get(base, ""), "Programs" if base == "LOCALAPPDATA" else "",
+                                       "Tesseract-OCR", "tesseract.exe")
+                    if os.path.exists(exe):
+                        pytesseract.pytesseract.tesseract_cmd = exe
+                        break
             pytesseract.get_tesseract_version()
             _OCR_OK = True
         except Exception:
@@ -489,7 +498,8 @@ class ElementSet:
 
 
 class Grounder:
-    """Computes elements for frames in a background thread; results cached per frame id."""
+    """Computes elements for frames in a background thread; results cached per distinct screen
+    content, so an unchanged screen is never analysed twice."""
 
     def __init__(self, use_ocr: bool = True, use_cv: bool = True, atspi_collect: Callable[[], list[UIElement]] | None = None,
                  exclude: Callable[[], list] | None = None, max_cache: int = 4):
@@ -512,7 +522,7 @@ class Grounder:
 
     def submit(self, frame) -> None:
         with self._lock:
-            if frame.id in self._results or frame.id in self._busy or any(f.id == frame.id for f in self._queue):
+            if frame.content_id in self._results or frame.content_id in self._busy or any(f.content_id == frame.content_id for f in self._queue):
                 return
             self._queue = [frame]          # only the newest frame matters
             self._lock.notify_all()
@@ -522,7 +532,7 @@ class Grounder:
         deadline = time.monotonic() + max(0.0, timeout)
         with self._lock:
             while True:
-                r = self._results.get(frame.id)
+                r = self._results.get(frame.content_id)
                 if r is not None and (r.stage == "full" or not need_full and time.monotonic() >= deadline):
                     return r
                 remaining = deadline - time.monotonic()
@@ -548,15 +558,15 @@ class Grounder:
                 while not self._queue:
                     self._lock.wait()
                 frame = self._queue.pop()
-                self._busy.add(frame.id)
+                self._busy.add(frame.content_id)
             try:
                 self._compute(frame)
             except Exception:
                 log.exception("grounding failed")
-                self._publish(ElementSet(frame.id, [], "full"))
+                self._publish(ElementSet(frame.content_id, [], "full"))
             finally:
                 with self._lock:
-                    self._busy.discard(frame.id)
+                    self._busy.discard(frame.content_id)
 
     def _compute(self, frame) -> None:
         """Stages, each published as soon as it is ready: contours (+OCR boxes still valid from an older frame),
@@ -570,7 +580,7 @@ class Grounder:
         ms["cv"] = (time.monotonic() - t1) * 1000
         reused = self._reuse_ocr(frame) if self.use_ocr else []
         last = not self.use_ocr and self.atspi_collect is None
-        self._publish(ElementSet(frame.id, merge_elements([], reused, cvb), "full" if last else "partial", dict(ms)))
+        self._publish(ElementSet(frame.content_id, merge_elements([], reused, cvb), "full" if last else "partial", dict(ms)))
         at = []
         if self.atspi_collect is not None:
             t0 = time.monotonic()
@@ -579,7 +589,7 @@ class Grounder:
             except Exception as e:
                 log.debug("atspi collect failed: %s", e)
             ms["atspi"] = (time.monotonic() - t0) * 1000
-            self._publish(ElementSet(frame.id, merge_elements(at, reused, cvb), "partial" if self.use_ocr else "full",
+            self._publish(ElementSet(frame.content_id, merge_elements(at, reused, cvb), "partial" if self.use_ocr else "full",
                                      dict(ms)))
         if not self.use_ocr:
             return
@@ -587,7 +597,7 @@ class Grounder:
         ocr = detect_ocr(rgb, off, excl)
         ms["ocr"] = (time.monotonic() - t2) * 1000
         self._last_ocr = (frame, ocr)
-        self._publish(ElementSet(frame.id, merge_elements(at, ocr, cvb), "full", ms))
+        self._publish(ElementSet(frame.content_id, merge_elements(at, ocr, cvb), "full", ms))
 
     def _reuse_ocr(self, frame) -> list[UIElement]:
         """OCR boxes from an older frame whose pixels did not change (instant text marks)."""

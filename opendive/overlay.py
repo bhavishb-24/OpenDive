@@ -334,34 +334,39 @@ class Overlay:
 
     _dirty_pending = True
 
-    def _build_items(self, now: float) -> None:
+    def _scene_items(self, now: float, mon: tuple[float, float, float, float], s: float) -> list[DrawItem]:
+        """Everything to draw, bottom to top. `mon` = the overlay's monitor in logical px, `s` = device px per
+        logical px. Toolkit-independent (the Windows overlay uses it too)."""
         from . import guide
 
         sc = self.scene
+        sc.mon = mon[:3]
+        if self.hidden:
+            return []
+        items: list[DrawItem] = sc.frame(now)
+        ann_items = []
+        for a in self.annotations.snapshot():
+            la = _to_logical(a, s)
+            static = guide.is_static(a, now)
+            key = "ann-" + a.id
+            hit = self._ann_cache.get(key)
+            sig = (round(a.opacity(now), 2), la.points[0] if la.points else None, la.bounds, la.text)
+            if static and hit is not None and hit[0] == sig:
+                sp = hit[1]
+            else:
+                sp = guide.annotation_sprite(la, self.accent, now, sc.scale, mon)
+                if static:
+                    self._ann_cache[key] = (sig, sp)
+            ann_items.append(DrawItem(key, sp, Rect(sp.x, sp.y, sp.w, sp.h), not static))
+        live = {i.key for i in ann_items}
+        for k in [k for k in self._ann_cache if k not in live]:
+            del self._ann_cache[k]
+        return ann_items + items               # annotations under the orb/pill
+
+    def _build_items(self, now: float) -> None:
+        sc = self.scene
         g = self._primary()
-        sc.mon = (g.x, g.y, g.width)
-        items: list[DrawItem] = [] if self.hidden else sc.frame(now)
-        if not self.hidden:
-            s = float(self.win.get_scale_factor() or 1)
-            screen = (g.x, g.y, g.width, g.height)
-            ann_items = []
-            for a in self.annotations.snapshot():
-                la = _to_logical(a, s)
-                static = guide.is_static(a, now)
-                key = "ann-" + a.id
-                hit = self._ann_cache.get(key)
-                sig = (round(a.opacity(now), 2), la.points[0] if la.points else None, la.bounds, la.text)
-                if static and hit is not None and hit[0] == sig:
-                    sp = hit[1]
-                else:
-                    sp = guide.annotation_sprite(la, self.accent, now, sc.scale, screen)
-                    if static:
-                        self._ann_cache[key] = (sig, sp)
-                ann_items.append(DrawItem(key, sp, Rect(sp.x, sp.y, sp.w, sp.h), not static))
-            live = {i.key for i in ann_items}
-            for k in [k for k in self._ann_cache if k not in live]:
-                del self._ann_cache[k]
-            items = ann_items + items          # annotations under the orb/pill
+        items = self._scene_items(now, (g.x, g.y, g.width, g.height), float(self.win.get_scale_factor() or 1))
         self._layout = sc.layout if not self.hidden else self._layout
         self._apply_input_shape()
         # damage: union of old and new rects of every item whose sprite changed

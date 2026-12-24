@@ -1,18 +1,37 @@
-# OpenDive on Windows 10/11 (port in progress)
+# OpenDive on Windows 10/11
 
-Implement every name in `opendive/platforms/base.py` (`REQUIRED`) in this folder. Linux (`../linux`) is the reference.
-Keep all Windows code here; don't edit shared code without a pull request reviewed by the owner.
+Needs Windows 10 version 2004 (build 19041) or newer, 64-bit. Install: double-click `Install OpenDive.cmd` in the
+repository root. Check an installation with `.venv\Scripts\python -m opendive doctor`, or in the app under
+Settings → Help → Run check.
 
-| Piece | Suggested approach |
+| File | What it does |
 |---|---|
-| Screen capture | DXGI Desktop Duplication (dirty rects = change-driven), `mss` fallback. Call `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` so coordinates are physical pixels. |
-| Input | `SendInput` via ctypes: absolute coords normalised to 0-65535 with `MOUSEEVENTF_VIRTUALDESK`, `KEYEVENTF_UNICODE` for typing. |
-| Own cursor | One pointer on Windows: overlay draws the Ember cursor, real pointer borrowed and restored (snap-back). |
-| Overlay window | Layered window: `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, skia frame via `UpdateLayeredWindow` (premultiplied BGRA). Must never take keyboard focus. Only the stop button is hit-testable. |
-| Accessibility | UI Automation (`uiautomation` or comtypes `UIAutomationCore`). |
-| Hotkeys | `RegisterHotKey` + low-level keyboard hook for double-Esc. |
-| Video encoder | PyAV `h264_mf` / `h264_qsv` / `h264_nvenc` / `h264_amf`, `libx264` fallback. |
-| Launcher | `os.startfile` / `ShellExecuteW`. |
-| Install | `install.ps1` (venv, deps, Start Menu shortcut with the orb `.ico`). |
+| `win32.py` | ctypes bindings, monitors, window helpers. The only place with raw structures. |
+| `capture.py` | GDI screen capture. Returns the *same* array while nothing changes, so later stages can skip their work. |
+| `inputs.py` | `SendInput`: exact physical pixels on all monitors, Unicode typing. Your pointer is put back after each click. |
+| `hotkeys.py` | `RegisterHotKey` and, for Esc Esc, Raw Input (no keyboard hook). |
+| `overlay.py`, `entry.py` | One small layered window per sprite, never focused, click-through except for its buttons; the text box. |
+| `accessibility.py` | Exact button positions from UI Automation. |
+| `launcher.py` | Instant commands, volume, `open_target`. Starts only installed apps and web links. |
+| `video.py` | Software H.264 by default; `video_encoder = "hardware"` tries NVENC, Quick Sync, AMF and Media Foundation. |
+| `tray.py`, `app.py` | Icon and menu next to the clock; start-up, settings reload, monitor changes, `doctor`. |
+| `settings_ui.py` | First-run setup and settings (PySide6), in their own process. |
+| `process.py` | Log file, single instance, start with Windows. |
+| `prompts.py` | Windows wording for the shared model instructions. |
 
-Done when `pytest` passes and `missing(load("windows")) == []` with real implementations.
+Files on the PC: settings and API key in `%APPDATA%\opendive\config.toml`, log in `%LOCALAPPDATA%\OpenDive\opendive.log`.
+
+## Good to know
+
+* The overlay asks Windows to leave it out of screenshots (`SetWindowDisplayAffinity`), so the model sees what is under
+  it and your own screenshot tool does not show it either. The log says whether Windows agreed.
+* Windows blocks input to programs that run as administrator and to permission prompts. OpenDive says so when it happens.
+* Text recognition is optional: `winget install UB-Mannheim.TesseractOCR` helps the Luna and Gemini models.
+* Click calibration is not needed; it is in the menu if clicks are ever off.
+
+## Working on it
+
+`pytest` runs the logic tests on any OS and the desktop tests (`tests/test_windows_port.py`) on Windows. Render every
+setup and settings screen, on any OS:
+
+    QT_QPA_PLATFORM=offscreen python -c "from opendive.platforms.windows.settings_ui import render_previews as r; from pathlib import Path; r('out', Path('test.toml'))"

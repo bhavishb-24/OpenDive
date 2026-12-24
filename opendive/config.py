@@ -2,7 +2,7 @@
 
 Sources, later wins:
   1. built-in defaults (below)
-  2. ~/.config/opendive/config.toml   (or $OPENDIVE_CONFIG)
+  2. ~/.config/opendive/config.toml   (Windows: %APPDATA%\\opendive\\config.toml; or $OPENDIVE_CONFIG)
   3. environment variables (OPENAI_API_KEY, OPENAI_BASE_URL, OPENDIVE_*)
   4. CLI flags (applied by main.py)
 """
@@ -12,7 +12,9 @@ import dataclasses
 import json
 import os
 import re
+import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,10 @@ except ModuleNotFoundError:  # Python 3.10
 EMBER = "#FF6B4A"
 PROVIDERS = ("openai", "gemini")
 CURSOR_MODES = ("auto", "mpx", "snapback", "shared")
+IS_WINDOWS = sys.platform == "win32"
+# Windows reserves most Win+key shortcuts for itself; Ctrl+Shift+Space is also what ChatGPT's Skydive uses there
+DEFAULT_HOTKEY, DEFAULT_TEXT_HOTKEY = (("<Control><Shift>space", "<Control><Alt>space") if IS_WINDOWS else
+                                       ("<Super><Shift>space", "<Super><Shift>t"))
 
 import logging as _logging
 
@@ -35,7 +41,8 @@ _log = _logging.getLogger("opendive.config")
 
 
 def config_dir() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    base = os.environ.get("XDG_CONFIG_HOME") or (os.environ.get("APPDATA") if IS_WINDOWS else None) \
+        or os.path.join(os.path.expanduser("~"), ".config")
     return Path(base) / "opendive"
 
 
@@ -155,8 +162,8 @@ class Config:
     max_task_seconds: int = 600
     api_safety_checks: str = "ask"      # OpenAI pending_safety_checks: "ask" (yes/no) | "acknowledge" (never pause)
     use_atspi: bool = True              # snap clicks to accessible element bounds when available
-    hotkey: str = "<Super><Shift>space"
-    text_hotkey: str = "<Super><Shift>t"
+    hotkey: str = DEFAULT_HOTKEY
+    text_hotkey: str = DEFAULT_TEXT_HOTKEY
     show_cost_pill: bool = True
     accent: str = EMBER
 
@@ -214,7 +221,7 @@ class Config:
     cursor_mode: str = "snapback"       # snapback (default since 0.3.1: Ember cursor drawn by the overlay, real pointer borrowed + restored) | auto/mpx (experimental MPX second pointer; can break keyboard focus in GTK apps) | shared
     cursor_fallback_apps: list = field(default_factory=lambda: ["Wine", "steam", "java", "VirtualBox Machine"])
     # cpu
-    video_encoder: str = "auto"         # auto (VAAPI h264 on Intel iGPU, else software) | vaapi | software
+    video_encoder: str = "auto"         # auto (VAAPI h264 on Intel iGPU, else software) | vaapi | software | hardware (Windows: try the GPU)
     vaapi_device: str = "/dev/dri/renderD128"
     video_on_change: bool = True        # send video frames only when the screen changed (+1 keyframe/s)
     capture_damage: bool = True         # XDamage-driven capture: no grabs while nothing on screen changes
@@ -265,6 +272,12 @@ def _coerce(name: str, raw: Any) -> Any:
             raise ValueError("table for string")
         return str(raw)
     return raw
+
+
+def real_key(key: str) -> str:
+    """An API key as the user means it: the "sk-..." placeholder of the sample config counts as no key."""
+    k = (key or "").strip()
+    return "" if k.rstrip(".") in ("sk-", "sk") or k.endswith("...") else k
 
 
 class ConfigError(Exception):
@@ -325,6 +338,9 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
         ev = env.get("OPENDIVE_" + name.upper())
         if ev is not None:
             put(name, ev, "OPENDIVE_" + name.upper())
+    for k in ("api_key", "gemini_api_key"):
+        if k in data:
+            data[k] = real_key(data[k])
     explicit = frozenset(data)
     cfg = Config(**data)
     cfg.explicit = explicit
@@ -388,6 +404,18 @@ def _toml_value(v: Any) -> str:
     return json.dumps(str(v))          # basic TOML string (JSON escaping is TOML-compatible)
 
 
+def _replace(src: str, dst: Path) -> None:
+    """os.replace; on Windows it fails for a moment while another process (settings window) reads the file."""
+    for attempt in range(20):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if not IS_WINDOWS or attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
 def persist_settings(updates: dict[str, Any], path: Path | None = None, table: str = "opendive") -> Path:
     """Write `updates` into config.toml's [opendive] table, keeping every other line and comment.
 
@@ -396,7 +424,7 @@ def persist_settings(updates: dict[str, Any], path: Path | None = None, table: s
     the file, so a write can never leave you with a broken config. Permissions are preserved (600).
     """
     p = path or config_path()
-    text = p.read_text() if p.exists() else ""
+    text = p.read_text(encoding="utf-8") if p.exists() else ""
     lines = text.splitlines()
     header = next((i for i, l in enumerate(lines) if re.match(r"^\s*\[" + re.escape(table) + r"\]\s*(#.*)?$", l)), None)
     if header is None and table != "opendive":
@@ -432,10 +460,10 @@ def persist_settings(updates: dict[str, Any], path: Path | None = None, table: s
     mode = (os.stat(p).st_mode & 0o777) if p.exists() else 0o600
     fd, tmp = tempfile.mkstemp(prefix=".config.", dir=str(p.parent))
     try:
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(new)
         os.chmod(tmp, mode)
-        os.replace(tmp, p)
+        _replace(tmp, p)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -459,7 +487,7 @@ def migrate_config(path: Path | None = None) -> list[str]:
     if not p.exists() or _toml is None:
         return []
     try:
-        raw = _toml.loads(p.read_text())
+        raw = _toml.loads(p.read_text(encoding="utf-8"))
     except ValueError:
         return []                               # broken file: leave it alone, doctor reports it
     have = set(raw.get("opendive", {}) if isinstance(raw.get("opendive"), dict) else {})
@@ -493,7 +521,7 @@ video_pause_after_idle_s = 45
 live_idle_timeout_s = 30   # standby billing ($0.02/min) when nobody speaks
 monitor = 0                # 0 = all monitors
 show_cost_pill = true
-hotkey = "<Super><Shift>space"
+hotkey = "@HOTKEY@"
 # --- v0.2 ---
 models = ["gpt-6.1-terra", "gpt-6-luna"]   # offered in the tray / right-click pill menu
 grounding = "auto"         # auto | off | snap | marks  (auto: off for terra, marks for luna)
@@ -511,13 +539,13 @@ overlay_idle_animation = true
 
 [gemini]
 api_key = ""               # or export GEMINI_API_KEY=...
-"""
+""".replace("@HOTKEY@", DEFAULT_HOTKEY)
 
 
 def write_sample_config(path: Path | None = None) -> Path:
     p = path or config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     if not p.exists():
-        p.write_text(SAMPLE_CONFIG)
+        p.write_text(SAMPLE_CONFIG, encoding="utf-8")
         os.chmod(p, 0o600)
     return p

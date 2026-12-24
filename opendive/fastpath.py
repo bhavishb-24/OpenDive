@@ -255,6 +255,14 @@ def parse_fast(text: str, models: list | None = None, which: Callable[[str], str
     return None
 
 
+def parse_here(text: str, models: list | None = None) -> FastAction | None:
+    """parse_fast for the running platform (its own app names and window tools)."""
+    from .platforms import current
+
+    fn = getattr(current(), "parse_fast", None)
+    return fn(text, models) if fn is not None else parse_fast(text, models)
+
+
 # --------------------------------------------------------------------------- execution
 
 class FastExecutor:
@@ -327,13 +335,17 @@ class FastExecutor:
                     if not cmd:
                         raise RuntimeError(f"no window called {arg}")
                     self._popen(cmd)
-            else:
+            elif not self._step(op, arg):
                 raise ValueError(f"unknown fast op {op}")
         ms = (time.monotonic() - t0) * 1000
         self.history.append((ms, fa.label))
         del self.history[:-50]
         log.info("fast-path: %s (%.0f ms)", fa.label, ms)
         return fa.label
+
+    def _step(self, op: str, arg) -> bool:
+        """Platform-specific steps (platforms/*). True when handled."""
+        return False
 
     def _activate(self, name: str) -> bool:
         if not shutil.which("wmctrl"):

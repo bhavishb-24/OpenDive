@@ -135,14 +135,14 @@ _WEIGHT_NUM = {"medium": 500, "semibold": 600, "bold": 700, "hand": 500}
 
 @lru_cache(maxsize=16)
 def typeface(weight: str = "medium"):
-    """Bundled Inter (OFL) -> system Inter -> Cantarell -> Ubuntu/Noto/DejaVu Sans."""
+    """Bundled Inter (OFL) -> system Inter -> Segoe UI -> Cantarell -> Ubuntu/Noto/DejaVu Sans."""
     f = FONT_DIR / _WEIGHT_FILES.get(weight, "Inter-Medium.ttf")
     if f.exists():
         tf = skia.Typeface.MakeFromFile(str(f))
         if tf is not None:
             return tf
     style = skia.FontStyle(_WEIGHT_NUM.get(weight, 500), 5, skia.FontStyle.kUpright_Slant)
-    for fam in (("Caveat", "Comic Neue") if weight == "hand" else ()) + ("Inter", "Cantarell", "Ubuntu", "Noto Sans", "DejaVu Sans"):
+    for fam in (("Caveat", "Comic Neue") if weight == "hand" else ()) + ("Inter", "Segoe UI", "Cantarell", "Ubuntu", "Noto Sans", "DejaVu Sans"):
         tf = skia.FontMgr().matchFamilyStyle(fam, style)
         if tf is not None:
             return tf

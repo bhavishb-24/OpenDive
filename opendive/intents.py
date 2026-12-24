@@ -19,7 +19,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-from .fastpath import FastAction, normalize, parse_fast
+from .fastpath import FastAction, normalize
+from .fastpath import parse_here as parse_fast
 
 log = logging.getLogger("opendive.intents")
 

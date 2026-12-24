@@ -1,7 +1,7 @@
 # OpenDive
 
-**Talk to your Ubuntu desktop and watch it work.** OpenDive is an open-source, from-scratch take on
-OpenAI's Skydive (launched Dec 14 2026) for **Ubuntu on X11**, running on **your own OpenAI API key** (or, since
+**Talk to your computer and watch it work.** OpenDive is an open-source, from-scratch take on
+OpenAI's Skydive (launched Dec 14 2026) for **Windows 10/11** and **Ubuntu on X11**, running on **your own OpenAI API key** (or, since
 v0.3, your own **Gemini** key).
 You speak (or type); a live voice model sees your whole screen as video; an action model clicks, types,
 scrolls and draws on screen for you, with a breathing orb and a "Listening" pill at the top of the screen.
@@ -10,6 +10,31 @@ scrolls and draws on screen for you, with a breathing orb and a "Listening" pill
 
 More renders (state cluster, guide pointer, bubbles, drawings, animation strips): `assets/previews/`,
 regenerated with `opendive preview assets/previews`.
+
+## Start on Windows 10 / 11
+
+1. Download this repository (green **Code** button → **Download ZIP**) and unzip it to a folder you will keep, for
+   example `Documents\OpenDive`.
+2. Double-click **`Install OpenDive.cmd`**. It needs no administrator rights, installs Python if you don't have it,
+   and adds OpenDive to the Start menu and the desktop. If Windows says it protected your PC, choose
+   *More info → Run anyway*.
+3. The setup opens: paste your OpenAI API key, allow screen and mouse, done.
+
+| | |
+|---|---|
+| **Ctrl+Shift+Space** | start / pause listening |
+| **Ctrl+Alt+Space** | type instead of talking (or click the pill) |
+| **Esc Esc** | stop at once |
+
+Then say "open Spotify", "reply to this email and say Thursday works", or "what does this error mean?".
+Settings are in the menu of the icon next to the clock. To update, download the new version over the old folder and
+run the installer again. To remove it, run `install.ps1 -Uninstall`.
+
+Voice and actions are billed to **your** OpenAI account; the pill shows the running cost. OpenDive acts right away
+and **does not ask again before sending, paying or deleting**. Windows does not let it click in programs that run as
+administrator or in permission prompts. More: [`opendive/platforms/windows/README.md`](opendive/platforms/windows/README.md).
+
+The rest of this page describes the Linux version; the parts about models, speed, guide mode and settings apply to both.
 
 ## What's new in v0.3
 

@@ -90,6 +90,15 @@ def skia_orb_rgba(size: int = 512, accent: str = "#FF6B4A", tight: bool = False)
     return out
 
 
+def write_ico(path: Path, accent: str = "#FF6B4A") -> Path:
+    """Windows icon (window, tray, shortcuts) from the real overlay orb."""
+    from PIL import Image
+
+    img = Image.fromarray(skia_orb_rgba(256, accent, tight=True), "RGBA")
+    img.save(path, format="ICO", sizes=[(n, n) for n in (16, 20, 24, 32, 40, 48, 64, 128, 256)])
+    return path
+
+
 def write_icons(out_dir: Path, accent: str = "#FF6B4A") -> list[Path]:
     from PIL import Image
 

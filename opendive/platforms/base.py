@@ -1,7 +1,7 @@
 """Contracts every platform must implement. Linux is the reference implementation.
 
-Coordinates are always PHYSICAL screen pixels of the virtual desktop (top-left of the left-most
-monitor = 0,0). Platforms with display scaling (Windows DPI, macOS Retina) convert at their edge,
+Coordinates are always PHYSICAL screen pixels of the virtual desktop. On X11 its top-left corner is 0,0; on
+Windows 0,0 is the primary monitor's corner, so monitors left of / above it have negative coordinates. Platforms with display scaling (Windows DPI, macOS Retina) convert at their edge,
 so calibration, grounding and the action models never see logical points.
 """
 from __future__ import annotations
@@ -53,4 +53,17 @@ REQUIRED = (
     "open_target",            # (url_or_app: str) -> None : fast-path launcher (xdg-open / start / open)
     "detect_desktop",         # () -> info used by `opendive doctor`
     "OverlayHost",            # always-on-top, click-through, non-focus-stealing window the skia overlay draws into
+)
+
+# Optional names. The shared code falls back to the Linux behaviour when a platform does not define them.
+OPTIONAL = (
+    "run_gui",                # (cfg, text_only, dry_run, calibrate_only, background) -> exit code: overlay, tray, hotkeys
+    "run_settings",           # (onboarding=False) -> exit code: settings window / first-run setup
+    "ensure_setup",           # (cfg) -> cfg after the first-run setup, or None when the user closed it
+    "run_doctor",             # (cfg, check, info) : platform part of `opendive doctor`
+    "prepare_process",        # () : called once at start-up, before logging is configured
+    "new_event_loop",         # () -> asyncio loop for the backend thread
+    "make_fast_executor",     # (inp, browser) -> FastExecutor
+    "parse_fast",             # (text, models) -> FastAction | None
+    "localize_prompt",        # (text) -> text for the action / voice models
 )

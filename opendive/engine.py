@@ -32,6 +32,7 @@ from .costs import CostMeter
 from .guide import GUIDE_TOOL_NAMES, GUIDE_TOOLS, GuideError, annotation_from_guide_call
 from .geometry import Calibration, CoordinateMapper
 from .input import Cancelled, InputController
+from .platforms import localize
 from .safety import ConfirmationGate, Risk
 
 log = logging.getLogger("opendive.engine")
@@ -73,6 +74,7 @@ click_element(id) (exact centre of that element) or element=id in the guide tool
 When the task is done (or impossible), reply with one or two short sentences stating what you verified on \
 screen: the result, the current state, or the one question you need answered. This text is spoken to the \
 user by the voice assistant, so no markdown, no lists, no coordinates."""
+BACKEND_PROMPT = localize(BACKEND_PROMPT)
 
 REFINE_PROMPT = """You refine click targets. The image is a zoomed crop of a desktop screenshot. An agent \
 intends to click the element under or nearest to the orange crosshair. Return the pixel (in this crop's \
@@ -621,7 +623,7 @@ class ActionEngine:
         """Anchor: the element under a screen point (grounding results, else AT-SPI), as an (x, y, w, h) box."""
         def box_at(sx: int, sy: int):
             if self.grounder is not None:
-                es = self.grounder.cached(st.frame.id)
+                es = self.grounder.cached(st.frame.content_id)
                 if es is not None:
                     inside = [e for e in es.elements if e.contains(sx, sy) and e.target_like()]
                     if inside:

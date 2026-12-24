@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Windows 10 / 11
+- New port in `opendive/platforms/windows`: screen capture, mouse and keyboard, overlay, tray menu, global shortcuts,
+  double-Esc, UI Automation, instant commands (installed apps, sites, windows, volume), installer, first-run setup
+  and settings window. Linux keeps its own code; `opendive/platforms` picks the right one.
+- Shortcuts on Windows: Ctrl+Shift+Space to talk, Ctrl+Alt+Space to type. If another app owns one, OpenDive takes a
+  free one and says so.
+- `.github/workflows/tests.yml` runs the tests on Ubuntu and on Windows.
+
+### Both platforms
+- The first-run setup now opens after a fresh install: the `sk-...` placeholder in the sample config counted as a key.
+- The cost pill no longer covers the Yes / No buttons of a question.
+- Config files are always read and written as UTF-8.
+- `make_capture_backend` may return the same array for an unchanged screen; such frames are neither analysed nor
+  converted for the video again (`Frame.content_id`).
+
 ## 0.3.0 — 2026-12-23
 
 ### Speed
