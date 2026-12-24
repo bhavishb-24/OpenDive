@@ -104,6 +104,13 @@ def wait_front(path: str | None, timeout: float = 4.0) -> bool:
     return False
 
 
+def frontmost_name() -> str:
+    from AppKit import NSWorkspace
+
+    a = NSWorkspace.sharedWorkspace().frontmostApplication()
+    return str(a.localizedName() or "") if a is not None else ""
+
+
 def shortcut(phrase: str, linux_keys: list[str]) -> list[str]:
     return SHORTCUTS.get(phrase) or ["cmd" if k == "ctrl" else k for k in linux_keys]
 

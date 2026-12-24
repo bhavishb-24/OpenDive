@@ -123,6 +123,14 @@ def frame_difference(a: Frame, b: Frame, box: tuple[int, int, int, int] | None =
     return float(np.abs(A.astype(np.int16) - B.astype(np.int16)).mean())
 
 
+def changed_pixels(a: Frame, b: Frame) -> int:
+    """How many pixels clearly differ. Unlike an average over the screen this notices one new digit."""
+    if a.bgra.shape != b.bgra.shape:
+        return a.width * a.height
+    d = np.abs(a.bgra[::2, ::2, :3].astype(np.int16) - b.bgra[::2, ::2, :3].astype(np.int16)).max(axis=2)
+    return int((d > 24).sum()) * 4
+
+
 def draw_pointer(rgb: np.ndarray, px: int, py: int, scale: float = 1.0) -> np.ndarray:
     """Draw a small arrow at (px, py) into an RGB copy (for the video sent to GPT-Live)."""
     out = rgb.copy()

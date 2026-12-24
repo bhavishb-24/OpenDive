@@ -278,3 +278,53 @@ def test_clicking_around_without_any_effect_stops_early(gcfg, capture, dry_input
     res = run(e.run_task("open the history"))
     assert res.status == "failed" and "nothing on the screen changed" in res.summary
     assert len(client.calls) == 5
+
+
+def test_small_changes_count_as_progress(gcfg, dry_input):
+    """Seen live: seven clicks on a calculator were given up after five, because one digit is a tiny part of a screen."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    from opendive.capture import ScreenCapture, StaticBackend, changed_pixels
+    from opendive.skin import FONT_DIR
+
+    font = ImageFont.truetype(str(FONT_DIR / "Inter-Medium.ttf"), 26)
+
+    def shot():
+        im = Image.new("RGB", (1470, 956), (40, 40, 40))
+        n = dry_input.b.events.count(("button", 1, True))
+        ImageDraw.Draw(im).text((900, 300), "1" * n, fill="white", font=font)
+        return np.asarray(im)
+    c = ScreenCapture(backend=StaticBackend(shot), fps=20)
+    a = c.grab_now()
+    calls = [reply(("click", {"x": 100 * i, "y": 500})) for i in range(1, 9)] + [reply(("finish", {"message": "576"}))]
+    e, _, _ = engine(gcfg, c, dry_input, *calls, els=[])
+    assert run(e.run_task("work it out")).summary == "576"
+    caret = np.array(a.bgra)
+    caret[300:322, 900:902, :3] = 255                      # a blinking text cursor is not progress
+    b = c.grab_now()
+    b.bgra = caret
+    assert changed_pixels(a, b) <= 50
+
+
+def test_live_plan_follows_the_task(gcfg, capture, dry_input):
+    def plan(*st):
+        return ("update_plan", {"steps": [{"label": n, "status": s} for n, s in zip(("Open it", "Fill it in", "Save"), st)]})
+    e, client, ui = engine(gcfg, capture, dry_input,
+                           reply(plan("active", "pending", "pending"), ("click", {"element": 1})),
+                           reply(plan("done", "active", "pending"), ("press_keys", {"keys": "down"})),
+                           reply(("finish", {"message": "Saved."})))
+    assert run(e.run_task("do three things")).status == "done"
+    first, second, last = [c[1] for c in ui.calls if c[0] == "set_plan"]
+    assert [x.status for x in first.steps] == ["active", "pending", "pending"]
+    assert second is last and [x.status for x in last.steps] == ["done", "done", "done"] and last.outcome == "done"
+    assert dry_input.b.events.count(("button", 1, True)) == 1                  # the plan did not swallow the action
+    assert "update_plan" not in user_text(client.calls[1])
+    gcfg.live_plan = False
+    assert "update_plan" not in {t["function"]["name"] for t in e._new_ctx("x").tools}
+
+
+def test_the_daily_cap_stops_a_task_before_it_costs_anything(gcfg, capture, dry_input):
+    e, client, _ = engine(gcfg, capture, dry_input)
+    e.spend_guard = NS(blocked=lambda: True, refusal=lambda: "Daily cap reached")
+    res = run(e.run_task("x"))
+    assert (res.status, res.summary) == ("refused", "Daily cap reached") and client.calls == []

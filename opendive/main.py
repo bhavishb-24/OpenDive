@@ -286,13 +286,21 @@ class Backend:
             return "Teach mode can't record on Wayland yet (no global input monitoring there). Log in to an X11 session to record; replaying works everywhere."
         if self.engine.busy:
             self.stop_or_end()
-        from .teach import X11RecordSource
+        if host.IS_MAC:
+            from .platforms.macos.teach_source import MacRecordSource as Source
+        else:
+            from .teach import X11RecordSource as Source
 
+        if host.IS_MAC:
+            self.capture.sleep_when_idle = False       # each click is remembered with a picture of what was there
+            self.capture.set_active(True)
         self.recorder.start(name)
-        self._rec_source = X11RecordSource(self.recorder, self.inp.injected_recently)
+        self._rec_source = Source(self.recorder, self.inp.injected_recently)
         if not self._rec_source.start():
+            self._stop_source()
             self.recorder.cancel()
-            return "Teach mode needs python-xlib and the X RECORD extension."
+            return "Teach mode needs the Accessibility permission. Allow it in Settings." if host.IS_MAC else \
+                "Teach mode needs python-xlib and the X RECORD extension."
         self.ui.set_sticky_status(bus.RECORDING)
         return "Recording - show me the task, then say “done, call it …”." if not name else \
             f"Recording “{name}” - show me, then say “done”."
@@ -324,6 +332,9 @@ class Backend:
         if self._rec_source is not None:
             self._rec_source.stop()
             self._rec_source = None
+            if host.IS_MAC:
+                self.capture.set_active(False)
+                self.capture.sleep_when_idle = not self.live
 
     async def _replay(self, name: str):
         from .teach import Replayer
@@ -337,13 +348,15 @@ class Backend:
             return "refused", msg
         self.ui.set_status(bus.WORKING)
         self.ui.task_cursor(True)
+        self.capture.set_active(True)
         try:
             rp = Replayer(self.engine, self.inp, self.capture, self.snapper, self.grounder, self.ui)
             status, summary = await rp.run(skill)
             log.info("replay %s: %s via %s", name, status, [x["via"] for x in rp.log])
         finally:
             self.ui.task_cursor(False)
-            self.ui.set_status(bus.LISTENING if self.session else bus.PAUSED)
+            self.capture.set_active(False)
+            self.ui.set_status(self.engine.idle_status if host.IS_MAC else bus.LISTENING if self.session else bus.PAUSED)
         if status != "cancelled":
             self.ui.reply(summary, True)
         return status, summary
@@ -372,7 +385,7 @@ class Backend:
             return
         if self.spend.blocked():
             self.ui.toast(self.spend.refusal())
-            self.ui.set_status(bus.PAUSED)
+            self.ui.set_status(bus.READY if host.IS_MAC else bus.PAUSED)
             return
         from .live import LiveSession, TextSession
 
@@ -646,6 +659,10 @@ def _combo(accel: str) -> str:
 
 
 def _active_window_title() -> str:
+    if host.IS_MAC:
+        from .platforms.macos.apps import frontmost_name
+
+        return frontmost_name()[:60]
     if os.environ.get("XDG_SESSION_TYPE") == "wayland":
         return ""
     try:

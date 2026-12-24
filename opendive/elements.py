@@ -17,10 +17,11 @@ import time
 from typing import Any
 
 from . import bus, host
-from .capture import frame_difference
+from .capture import changed_pixels
 from .config import Config
 from .engine import ActionEngine, TaskResult, _StepState, _TaskCtx
 from .geometry import CoordinateMapper
+from .plan import PLAN_TOOL, Plan
 
 log = logging.getLogger("opendive.elements")
 
@@ -28,6 +29,7 @@ NORM = 1000.0
 MAX_WAIT_S = 35.0            # longest pause for a per-minute limit; a longer one means the daily quota is gone
 CALL_TIMEOUT_S = 8.0        # a busy model is skipped after this long (normal answers take 1-3 s)
 MAX_STEPS = 25               # a quick model that needs more than this is lost
+SOME_PX = 50                 # more than a blinking text cursor, less than one digit
 MAX_IDLE = 5                 # actions in a row without any visible effect before giving up
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 MAX_IMAGE_WIDTH = 1280
@@ -95,6 +97,11 @@ GUIDE_TOOLS = [
 ]
 
 
+PLAN = _tool("update_plan", PLAN_TOOL["description"], PLAN_TOOL["parameters"]["properties"], ["steps"])
+PLAN_NOTE = """- Only for tasks of three or more distinct steps: also call update_plan, always in the same reply as your next action, so
+  the user can follow along. First with all steps (labels of at most 6 words, the first one active), then when one is done."""
+
+
 class QuotaError(RuntimeError):
     pass
 
@@ -136,6 +143,13 @@ class ElementEngine(ActionEngine):
 
     provider = "gemini"
 
+    def _end_plan(self, status: str) -> None:
+        # the model finishes without a last update_plan, which would leave the final step unticked
+        if status == "done" and self.plan is not None:
+            for st in self.plan.steps:
+                st.status = "failed" if st.status == "failed" else "done"
+        super()._end_plan(status)
+
     def __init__(self, cfg: Config, client: Any, *a, **kw):
         super().__init__(cfg, client, *a, **kw)
         self._limited: dict[str, float] = {}         # model -> monotonic time it is usable again
@@ -167,7 +181,8 @@ class ElementEngine(ActionEngine):
         from .commands import classify_intent
 
         guide = self.cfg.guide_enforce and classify_intent(task) == "guide"
-        return _TaskCtx(self.model, "marks", "guide" if guide else "act", GUIDE_TOOLS if guide else ACT_TOOLS)
+        return _TaskCtx(self.model, "marks", "guide" if guide else "act",
+                        GUIDE_TOOLS if guide else [*ACT_TOOLS, PLAN] if self.cfg.live_plan else ACT_TOOLS)
 
     # ------------------------------------------------------------------ model calls
     def _candidates(self) -> list[str]:
@@ -248,6 +263,8 @@ class ElementEngine(ActionEngine):
             else "ctrl+l address bar, ctrl+t new tab, ctrl+w close tab")
         if ctx.intent == "guide":
             system += "\n" + GUIDE_NOTE
+        elif PLAN in ctx.tools:
+            system += "\n" + PLAN_NOTE
         return [{"role": "system", "content": system}, {"role": "user", "content": [
             {"type": "text", "text": body}, {"type": "image_url", "image_url": {"url": image}}]}]
 
@@ -258,6 +275,7 @@ class ElementEngine(ActionEngine):
         self._actlog = []
         steps: list[str] = []
         notes: list[str] = []
+        read = ""
         last, repeats, worked, did = None, 0, False, ""     # the previous step: what, how often, visible effect, words
         frame, seen_at, idle = await asyncio.to_thread(self._loaded_frame), "", 0
         for step in range(1, min(MAX_STEPS, self.cfg.max_steps) + 1):
@@ -268,6 +286,8 @@ class ElementEngine(ActionEngine):
                 await asyncio.sleep(0.4)
                 frame = await asyncio.to_thread(self.capture.grab_now)
                 marks, listing, where = await asyncio.to_thread(self._observe, frame)
+            if listing != read:
+                read, idle = listing, 0                    # the text on screen changed: that is progress, however small
             worked = worked or bool(seen_at and where != seen_at)      # another window or page title
             while self._steer:
                 notes.append("New instruction from the user (takes priority): " + self._steer.pop(0))
@@ -304,6 +324,9 @@ class ElementEngine(ActionEngine):
                 if not isinstance(args, dict):
                     steps.append(f"{len(steps) + 1}. {name}: not run, arguments were not valid JSON")
                     continue
+                if name == "update_plan":
+                    self.set_plan(Plan.from_args(args))
+                    continue
                 if name == "finish":
                     if len(calls) > 1 and st.acted:
                         break                          # it has not seen the result of its own actions yet
@@ -337,16 +360,16 @@ class ElementEngine(ActionEngine):
                 new = await asyncio.to_thread(self.capture.wait_settled, st.acted_mono, 0.6, 1.2, 0.25)
                 if st.last_click_screen:
                     note = self._verify_click(frame, new, st.last_click_screen, st.mapper)
-                    if note:
+                    if note and changed_pixels(frame, new) <= SOME_PX:
                         notes.append("Nothing visibly changed after your last click. It may have missed.")
-                changed = frame_difference(frame, new)
+                changed = changed_pixels(frame, new)
                 if await asyncio.to_thread(self._is_loading):
                     new = await asyncio.to_thread(self._loaded_frame)
-                    changed = max(changed, frame_difference(frame, new))
-                idle = 0 if changed > 0.4 else idle + 1
+                    changed = max(changed, changed_pixels(frame, new))
+                idle = 0 if changed > SOME_PX else idle + 1
                 if idle >= MAX_IDLE:
                     return TaskResult("failed", "I tried a few things but nothing on the screen changed, so I stopped.", step)
-                worked, seen_at = changed > 2.0, where           # a blinking cursor or an advert is not a result
+                worked, seen_at = changed > 0.01 * frame.width * frame.height, where     # an advert is not a result
                 frame = new
             else:
                 worked = worked and repeats > 0

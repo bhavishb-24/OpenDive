@@ -26,6 +26,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from . import host
+
 log = logging.getLogger("opendive.teach")
 
 SCHEMA = 1
@@ -257,6 +259,18 @@ def decode_png(b64: str):
     return np.asarray(Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB"))
 
 
+def current_frame(capture):
+    """The screen as it is now. ScreenCapture.latest is a property; calling it (v0.4.0) raised, was swallowed, and left
+    every recorded step without its picture and OCR text."""
+    if capture is None:
+        return None
+    fn = getattr(capture, "latest_or_grab", None)
+    if fn is not None:
+        return fn()
+    f = getattr(capture, "latest", None)
+    return f() if callable(f) else f
+
+
 def crop_around(rgb, x: int, y: int, w: int = CROP_W, h: int = CROP_H, with_origin: bool = False):
     H, W = rgb.shape[:2]
     x0 = max(0, min(W - w, x - w // 2))
@@ -321,7 +335,7 @@ class Recorder:
             return
         self._last_shot = now
         try:
-            fr = self.capture.latest() if hasattr(self.capture, "latest") else None
+            fr = current_frame(self.capture)
             if fr is None:
                 return
             from PIL import Image
@@ -400,7 +414,7 @@ class Recorder:
                 log.debug("AT-SPI lookup failed: %s", e)
         fr = None
         try:
-            fr = self.capture.latest() if self.capture is not None else None
+            fr = current_frame(self.capture)
         except Exception:
             fr = None
         if fr is not None:
@@ -418,8 +432,12 @@ class Recorder:
 
 
 def ocr_text(rgb) -> str:
-    """Words of a small crop (tesseract); '' when OCR is unavailable."""
+    """Words of a small crop; '' when OCR is unavailable."""
     try:
+        if host.IS_MAC:
+            from .platforms.macos import ocr
+
+            return " ".join(t for *_, t in ocr.detect_text(rgb))
         import pytesseract
 
         return " ".join(pytesseract.image_to_string(rgb, config="--psm 7").split())
@@ -648,7 +666,7 @@ class Replayer:
                 log.debug("AT-SPI collect failed: %s", e)
         frame = None
         try:
-            frame = self.capture.grab_now() if hasattr(self.capture, "grab_now") else self.capture.latest()
+            frame = self.capture.grab_now() if hasattr(self.capture, "grab_now") else current_frame(self.capture)
         except Exception:
             frame = None
         if frame is None:

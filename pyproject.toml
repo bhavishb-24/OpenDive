@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opendive"
-version = "0.4.0"
+version = "0.4.1"
 description = "Open-source real-time voice/text computer use for Ubuntu (X11 and Wayland) and macOS (OpenAI or Gemini)"
 readme = "README.md"
 license = {text = "GPL-3.0-only"}

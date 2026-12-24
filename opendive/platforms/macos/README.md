@@ -11,6 +11,8 @@ Works on macOS 14 or newer (tested on Apple silicon, macOS 26). Install with `./
 | Text recognition | `ocr.py` | Vision framework, no tesseract |
 | Hotkeys | `hotkeys.py` | Carbon hotkeys (no permission needed), `NSEvent` monitor for Esc twice |
 | Apps, windows, volume | `apps.py` | the Mac side of the instant commands |
+| Command palette | `palette.py` | non-activating panel; history and rows are shared with Linux |
+| Teach mode | `teach_source.py` | `NSEvent` monitors feed the shared recorder; nothing is recorded while secure input is on |
 | Menu bar app | `app.py`, `permissions.py` | |
 | Onboarding | `onboarding.py`, `stage.py`, `mascot.py` | steps on the left, one animated scene per step on the right |
 | Settings, controls | `settings.py`, `ui.py` | native, light and dark |

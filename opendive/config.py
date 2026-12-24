@@ -254,7 +254,7 @@ class Config:
     daily_spend_cap_usd: float = 2.00   # stop + refuse new tasks once today's spend reaches this (0 = off)
     daily_token_cap: int = 2_000_000    # same, in tokens, for Gemini without configured prices (0 = off)
     settings_theme: str = "system"      # settings app: system (GTK prefer-dark / XFCE theme) | light | dark
-    palette_hotkey: str = "<Super>space"  # command palette (typed box); also in the tray menu
+    palette_hotkey: str = "<Ctrl><Alt>p" if _MAC else "<Super>space"  # command palette (typed box); also in the tray menu
     live_plan: bool = True              # multi-step tasks show a tiny checklist under the pill
     teach_screenshot_interval_s: float = 2.0  # teach mode: periodic screenshots while recording
     wayland_input: str = "auto"         # Wayland: auto (RemoteDesktop portal, else uinput) | portal | uinput
@@ -564,12 +564,12 @@ overlay_idle_animation = true
 # --- v0.4 ---
 daily_spend_cap_usd = 2.00 # stop and refuse new tasks once today's spend reaches this (0 = off)
 settings_theme = "system"  # system | light | dark  (settings window)
-palette_hotkey = "<Super>space"   # command palette
+palette_hotkey = "{palette}"   # command palette
 live_plan = true           # checklist under the pill for multi-step tasks
 
 [gemini]
 api_key = ""               # or export GEMINI_API_KEY=...
-""".replace("{hotkey}", Config.hotkey).replace("{provider}", Config.provider)
+""".replace("{hotkey}", Config.hotkey).replace("{provider}", Config.provider).replace("{palette}", Config.palette_hotkey)
 
 
 def write_sample_config(path: Path | None = None) -> Path:

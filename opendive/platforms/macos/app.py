@@ -18,7 +18,7 @@ from Foundation import NSObject
 from PyObjCTools import AppHelper, MachSignals
 
 from ... import bus
-from ...config import Config, config_dir, has_key, model_label
+from ...config import Config, config_dir, has_key, is_recommended, model_label
 from . import permissions
 from .hotkeys import MacHotkeys, pretty
 
@@ -168,6 +168,7 @@ class App(NSObject):
     def _start(self):
         from ...main import Backend
         from .overlay import MacOverlay, MacOverlayUi
+        from .palette import MacPalette
 
         cfg = self.cfg
         ov = MacOverlay(cfg, on_stop=lambda: self.backend.stop_or_end(), on_text=lambda t: self.backend.submit_text(t),
@@ -177,6 +178,11 @@ class App(NSObject):
         ov.annotations = self.backend.annotations
         self.hotkeys = MacHotkeys({cfg.hotkey: self.toggle_listening, cfg.text_hotkey: self.open_text},
                                   on_double_esc=self.backend.stop_or_end)
+        self.palette = MacPalette.alloc().init().build(self.backend.submit_text, self.backend.skills.names)
+        self.ui.palette_opener = self.palette.toggle
+        self.ui.idle = lambda: self.backend.engine.idle_status
+        if cfg.palette_hotkey and cfg.palette_hotkey not in self.hotkeys.bindings:
+            self.hotkeys.bindings[cfg.palette_hotkey] = self.palette.toggle
         self.hotkeys.start()
         cal = self.backend._load_cal()
         r = self.backend.capture.region
@@ -211,6 +217,20 @@ class App(NSObject):
                 self.ui.toast("I can't hear you: allow the microphone in Settings")
                 AppHelper.callAfter(self.open_settings)
         permissions.microphone(answered)
+
+    @objc.python_method
+    def teach(self):
+        """Menu item: start showing it something, or finish. Naming happens in the palette ("call it …")."""
+        b = self.backend
+
+        def work():
+            stopping = b.recorder.active
+            words = b.stop_teaching() if stopping else b.start_teaching()
+            if words:
+                self.ui.toast(words)
+            if stopping and b._pending_skill is not None:
+                AppHelper.callAfter(self.palette.ask, "call it ")
+        threading.Thread(target=work, name="opendive-teach-menu", daemon=True).start()
 
     @objc.python_method
     def open_text(self):
@@ -273,10 +293,12 @@ class App(NSObject):
             if not self.text_only:
                 _add(m, f"{'Stop listening' if b.live else 'Listen'}  {pretty(self.cfg.hotkey)}", self.toggle_listening)
             _add(m, f"Type a request…  {pretty(self.cfg.text_hotkey)}", self.open_text)
+            _add(m, f"Command palette…  {pretty(self.cfg.palette_hotkey)}", self.palette.toggle)
+            _add(m, "Stop teaching and save" if b.recorder.active else "Teach a skill", self.teach)
             m.addItem_(NSMenuItem.separatorItem())
             _add(m, "Model")
             for name in b.model_list():
-                _add(m, model_label(name), lambda name=name: b.set_model(name), name == b.active_model())
+                _add(m, model_label(name) + ("  · Recommended" if is_recommended(name) else ""), lambda name=name: b.set_model(name), name == b.active_model())
             if not b.fast_elements:                     # it has no slower, more accurate mode and needs no calibration
                 m.addItem_(NSMenuItem.separatorItem())
                 _add(m, "Speed")

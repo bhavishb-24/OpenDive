@@ -384,5 +384,26 @@ class MacOverlayUi(OverlayUi):
     def set_level(self, level):
         self._idle(super().set_level, level)
 
+    def set_sticky_status(self, status):
+        """"Recording…" stays up while the user demonstrates something; None goes back to normal."""
+        self.sticky = status
+        self.set_status(status or self.idle())
+
+    @staticmethod
+    def idle() -> str:                                   # app.py: what the pill says when nothing runs
+        return bus.READY
+
+    def set_plan(self, plan):
+        import copy
+
+        plan = copy.deepcopy(plan)                       # the engine keeps changing its own
+
+        def f():
+            now = time.monotonic()
+            self.o.scene.set_plan(plan, now)
+            if self.o.scene.plan_close_at != float("inf"):
+                AppHelper.callLater(max(0.0, self.o.scene.plan_close_at - now) + 0.02, self.o.kick)
+        self._idle(f)
+
     def exclusion_rects(self):
         return []                                        # our windows are not in the captured frames at all

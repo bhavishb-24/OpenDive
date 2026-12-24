@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.1 — 2026-12-24
+
+### macOS
+- A real download: `OpenDive-mac.dmg` carries its own Python, so there is nothing else to install (Apple silicon). Built with
+  `packaging/macos/build_dmg.sh`.
+- v0.4 on the Mac: the live plan under the pill (also with Gemini's element engine), teach mode ("watch me", or the menu),
+  the command palette on Ctrl+Option+P (Command+Space is Spotlight), and the daily limit, which Settings can change.
+  Keys typed while a password field is focused are never recorded.
+
+### Fixed
+- The element engine gave up halfway through tasks where each click changes little on screen, like the digits of a
+  calculator.
+- Teach mode saved no picture and no text for any step (it called the `latest` property of the screen capture), so a saved
+  skill could only find targets by their accessibility name.
+
 ## 0.4.0 — 2026-12-23
 
 ### Live plan in the pill

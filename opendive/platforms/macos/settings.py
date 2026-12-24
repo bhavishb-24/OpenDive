@@ -12,7 +12,7 @@ from . import permissions
 from .hotkeys import pretty
 from .ui import BG, DIM, KeyPicker, Panel, PermissionList, label, pill, put
 
-W, H, M = 600, 716, 40
+W, H, M = 600, 766, 40
 REPLIES = (("bubbles", "On screen"), ("voice", "Spoken"), ("both", "Both"))
 
 
@@ -54,8 +54,15 @@ class SettingsWindow(NSObject):
         seg.setAccessibilityLabel_("Replies")
         size = seg.fittingSize()
         put(root, seg, W - M - size.width, 603, size.width, size.height)
-        put(root, self.todo, M + 2, 662, cw - 196, 34)
-        put(root, self.restart, W - M - 190, 645, 190, 50)
+        put(root, label("Daily limit", 16, "bold"), M + 2, 654)
+        self.used = label("", 12.5, color=DIM)
+        put(root, self.used, M + 104, 657, 200, 18)
+        self.limit = NSSegmentedControl.segmentedControlWithLabels_trackingMode_target_action_(
+            ["Off"] * len(self._limits()), 0, self, "limitChanged:")
+        self.limit.setAccessibilityLabel_("Daily limit")
+        root.addSubview_(self.limit)
+        put(root, self.todo, M + 2, 712, cw - 196, 34)
+        put(root, self.restart, W - M - 190, 695, 190, 50)
         self.update()
         return self
 
@@ -65,12 +72,44 @@ class SettingsWindow(NSObject):
             return
         changed = (self.cfg.provider, self.cfg.gemini_api_key, self.cfg.api_key) != self.started_with
         need = changed or self.perms.needs_restart
+        self._show_limit()
         self.restart.setHidden_(not need)
         self.restart.setEnabled_(has_key(self.cfg) and not self.keys.busy)
         self.restart.setNeedsDisplay_(True)
         self.todo.setStringValue_(
             "Restart to use the change." if need else
-            f"Talk {pretty(self.cfg.hotkey)}     Type {pretty(self.cfg.text_hotkey)}     Stop esc esc")
+            f"Talk {pretty(self.cfg.hotkey)}     Type {pretty(self.cfg.text_hotkey)}     Palette {pretty(self.cfg.palette_hotkey)}     Stop esc esc")
+
+    @objc.python_method
+    def _limits(self) -> list:
+        """(what the button says, value); Gemini has no price here, so it is counted in tokens."""
+        if self.cfg.provider == "gemini" and not (self.cfg.price_gemini_in_per_m or self.cfg.price_gemini_out_per_m):
+            return [("Off", 0), ("1M", 1_000_000), ("2M", 2_000_000), ("5M", 5_000_000)]
+        return [("Off", 0), ("$1", 1.0), ("$2", 2.0), ("$5", 5.0)]
+
+    @objc.python_method
+    def _show_limit(self):
+        from ...spend import read_usage, status_for
+
+        limits = self._limits()
+        tokens = limits[1][0] == "1M"
+        now = self.cfg.daily_token_cap if tokens else self.cfg.daily_spend_cap_usd
+        for i, (t, _) in enumerate(limits):
+            self.limit.setLabel_forSegment_(t, i)
+        self.limit.setSelectedSegment_(next((i for i, (_, v) in enumerate(limits) if v == now), -1))
+        s = self.limit.fittingSize()
+        self.limit.setFrame_(NSMakeRect(W - M - s.width, 653, s.width, s.height))
+        used = status_for(read_usage(), self.cfg.daily_spend_cap_usd, self.cfg.daily_token_cap, tokens).used_label
+        self.used.setStringValue_(f"{used} used today")
+
+    def limitChanged_(self, sender):
+        value = self._limits()[sender.selectedSegment()][1]
+        key = "daily_token_cap" if isinstance(value, int) and self._limits()[1][0] == "1M" else "daily_spend_cap_usd"
+        persist_settings({key: value})
+        setattr(self.cfg, key, value)
+        if self.app.backend is not None:
+            self.app.backend.spend.set_caps(self.cfg.daily_spend_cap_usd, self.cfg.daily_token_cap)
+        self._show_limit()
 
     def replyChanged_(self, sender):
         value = REPLIES[sender.selectedSegment()][0]
@@ -94,6 +133,7 @@ class SettingsWindow(NSObject):
 
     def poll_(self, timer):
         self.perms.refresh()
+        self._show_limit()
 
     def windowWillClose_(self, note):
         if self.timer is not None:
