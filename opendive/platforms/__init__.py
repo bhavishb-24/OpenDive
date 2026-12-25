@@ -1,7 +1,7 @@
 """Platform layer: everything that touches the operating system lives behind these folders.
 
     platforms/linux    Ubuntu / X11 (working, maintained by the OpenDive core team)
-    platforms/windows  Windows 10/11 (port in progress)
+    platforms/windows  Windows 10/11 (working)
     platforms/macos    macOS (port in progress)
 
 The shared brain (models, early start, fast-path parsing, grounding, calibration maths, guide mode,

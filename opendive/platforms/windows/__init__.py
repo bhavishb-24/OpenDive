@@ -1,49 +1,48 @@
-"""Windows 10/11 platform (port in progress). See README.md in this folder for the checklist.
+"""Windows 10/11 platform. Same contracts as platforms/linux (see platforms/base.py); overview in README.md.
 
-Every function here raises PlatformNotReady until it is implemented. Implement the same contracts
-as platforms/linux (see platforms/base.py). Keep all Windows 10/11-only code inside this folder.
+Everything is imported lazily: `import opendive.platforms.windows` works on any OS and costs nothing.
 """
 from __future__ import annotations
 
-from ..base import PlatformNotReady
+import importlib
 
-_MSG = "Windows 10/11 support is not finished yet (opendive/platforms/windows)"
-
-
-def make_capture_backend(kind: str = "auto", monitor: int = 0, fps: int = 10):
-    raise PlatformNotReady(_MSG + ": screen capture")
-
-
-def make_input_backend(prefer: str = "auto"):
-    raise PlatformNotReady(_MSG + ": mouse/keyboard input")
-
-
-def make_cursor_backend(mode: str = "auto", fallback_apps: list | None = None):
-    raise PlatformNotReady(_MSG + ": OpenDive cursor")
-
-
-def make_video_encoder(mode: str, w: int, h: int, fps: int, **kw):
-    raise PlatformNotReady(_MSG + ": video encoder")
-
-
-def open_target(target: str) -> None:
-    raise PlatformNotReady(_MSG + ": launcher")
+_EXPORTS = {
+    # REQUIRED
+    "make_capture_backend": "capture", "make_input_backend": "inputs", "make_cursor_backend": "inputs",
+    "AccessibilitySnapper": "accessibility", "HotkeyManager": "hotkeys", "make_video_encoder": "video",
+    "open_target": "launcher", "OverlayHost": ("overlay", "WindowsOverlay"),
+    # OPTIONAL
+    "run_gui": "app", "ensure_setup": "app", "run_doctor": "app", "prepare_process": "process",
+    "make_fast_executor": ("launcher", "WindowsFastExecutor"), "parse_fast": ("launcher", "parse_fast_windows"),
+    "localize_prompt": "prompts", "open_microphone": "speech",
+}
 
 
 def detect_desktop():
-    raise PlatformNotReady(_MSG + ": doctor")
+    """What `opendive doctor` prints about the desktop: the monitor list."""
+    from . import win32
+
+    win32.set_dpi_awareness()
+    return win32.monitors()
 
 
-class AccessibilitySnapper:
-    def __init__(self, *a, **kw):
-        raise PlatformNotReady(_MSG + ": accessibility snapping")
+def new_event_loop():
+    """WebRTC lives on UDP sockets; the selector loop handles their Windows quirks (a peer's ICMP 'unreachable' shows
+    up as ConnectionResetError on the next receive) more gracefully than the default Proactor loop."""
+    import asyncio
+
+    return asyncio.SelectorEventLoop()
 
 
-class HotkeyManager:
-    def __init__(self, *a, **kw):
-        raise PlatformNotReady(_MSG + ": hotkeys")
+def run_settings(onboarding: bool = False) -> int:
+    from .settings_ui import run_settings as run
+
+    return run(onboarding)
 
 
-class OverlayHost:
-    def __init__(self, *a, **kw):
-        raise PlatformNotReady(_MSG + ": overlay window")
+def __getattr__(name: str):
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod, attr = target if isinstance(target, tuple) else (target, name)
+    return getattr(importlib.import_module(f"{__name__}.{mod}"), attr)

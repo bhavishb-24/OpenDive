@@ -16,6 +16,9 @@ _EXACT = re.compile(r"\"[^\"]*\"|\u201c[^\u201d]*\u201d|\S*(?:://|[@/\\])\S*|\b[
                     r"\b(?=\w*\d)(?=\w*[A-Z])\w{4,}\b")
 
 
+keeps_case = None            # Windows: text -> bool, for replies in languages where lowercase would be wrong
+
+
 def casual(text: str) -> str:
     """A reply the way OpenDive says it. Safe to call on a half-finished (streaming) reply."""
     t = re.sub(r"(?<=\d)\s*[\u2013\u2014]\s*(?=\d)", "-", text)
@@ -23,6 +26,8 @@ def casual(text: str) -> str:
     t = re.sub(r"^, |,\s*(?=[,.!?]|$)", "", t)
     if "emoji" not in t.lower():
         t = _EDGE.sub("", t).strip() or t                # an emoji on its own is the whole answer: keep it
+    if keeps_case is not None and keeps_case(t):
+        return t
     out, pos = [], 0
     for m in _EXACT.finditer(t):
         out += [t[pos:m.start()].lower(), m.group()]

@@ -375,7 +375,7 @@ class Recorder:
         if not self.active or keysym in MODIFIERS or self.paused():
             return
         t = self.clock() - self._t0
-        mods = tuple(m for m in mods if m in ("ctrl", "alt", "super"))
+        mods = tuple(m for m in mods if m in ("ctrl", "alt", "shift", "super"))     # shift: only Windows names it
         if "+".join((*mods, keysym)).lower() in self.ignore_combos:
             return
         with self._lock:

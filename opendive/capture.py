@@ -34,6 +34,10 @@ class Frame:
     t_wall: float            # time.time() at capture
     region: Region           # screen region this frame covers
     bgra: np.ndarray         # H x W x 4, uint8, BGRA (X11 native order)
+    content_id: int = 0      # id of the first frame with exactly these pixels (= id when the backend cannot tell)
+
+    def __post_init__(self):
+        self.content_id = self.content_id or self.id
 
     @property
     def width(self) -> int:
@@ -461,7 +465,9 @@ class ScreenCapture:
     def grab_now(self) -> Frame:
         arr = self.backend.grab()
         with self._lock:
-            f = Frame(self._next_id, time.monotonic(), time.time(), self.region, arr)
+            prev = self._latest            # a backend that saw no change returns the very same array
+            same = prev.content_id if prev is not None and prev.bgra is arr else 0
+            f = Frame(self._next_id, time.monotonic(), time.time(), self.region, arr, same)
             self._next_id += 1
             self._latest = f
             self._lock.notify_all()

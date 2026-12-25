@@ -5,11 +5,19 @@ av>=12
 numpy>=1.24
 pillow>=10
 mss>=9
-python-xlib>=0.33
+python-xlib>=0.33; sys_platform == "linux"
 sounddevice>=0.4
 httpx>=0.27
+websockets>=13        # backup voice connection when the network blocks WebRTC
 tomli>=2.0; python_version < "3.11"
 pyopenssl<26.5; python_version < "3.11"   # aiortc 1.15 (the last one for 3.10) hangs with 26.5
+# ---- Windows only (install.ps1)
+skia-python>=87.6; sys_platform == "win32"
+comtypes>=1.4; sys_platform == "win32"
+PySide6-Essentials>=6.6; sys_platform == "win32"
+anthropic>=2.25,<3; sys_platform == "win32"      # Claude
+mcp>=2.4,<3; sys_platform == "win32"          # connected apps
+pypdf>=5; sys_platform == "win32"              # reading PDFs
 
 # ---- OPTIONAL (install.sh installs each separately and continues if one fails; OpenDive falls back) ----
 # skia-python>=87.6            # Skydive-size overlay, animations and the app icon (apt: libegl1); fallback: cairo overlay

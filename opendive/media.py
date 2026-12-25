@@ -37,6 +37,9 @@ def make_screen_track(capture, fps: int = 5, max_width: int = 1024, pointer_fn=N
     from aiortc import VideoStreamTrack
 
     from . import videoenc
+    from .platforms import current
+
+    make_encoder = current().make_video_encoder
 
     class ScreenTrack(VideoStreamTrack):
         kind = "video"
@@ -81,7 +84,7 @@ def make_screen_track(capture, fps: int = 5, max_width: int = 1024, pointer_fn=N
                         ptr = tuple(pointer_fn())
                     except Exception:
                         ptr = None
-                key = (frame.id, ptr, mw)
+                key = (frame.content_id, ptr, mw)
                 if (on_change and self._sent and key == self._last_key
                         and time.monotonic() - self._last_sent < keepalive_s):
                     self.stats["skipped"] += 1
@@ -109,7 +112,7 @@ def make_screen_track(capture, fps: int = 5, max_width: int = 1024, pointer_fn=N
 
         def _encode(self, frame, w, h, ptr, pts):
             t0 = time.monotonic()
-            ck = (frame.id, w, h)
+            ck = (frame.content_id, w, h)
             if self._yuv_cache[0] == ck:
                 yuv = self._yuv_cache[1].copy() if ptr is not None else self._yuv_cache[1]
             else:
@@ -123,8 +126,8 @@ def make_screen_track(capture, fps: int = 5, max_width: int = 1024, pointer_fn=N
             if self.enc is None or self._enc_key != (w, h):
                 if self.enc is not None:
                     self.enc.close()
-                self.enc = videoenc.make_encoder(self.encoder_mode if self.enc_name != "software" else "software",
-                                                 w, h, self.fps, device)
+                self.enc = make_encoder(self.encoder_mode if self.enc_name != "software" else "software",
+                                                 w, h, self.fps, device=device)
                 self.enc_name = self.enc.name
                 self._enc_key = (w, h)
                 self._last_kf = 0.0
@@ -164,7 +167,7 @@ def make_screen_track(capture, fps: int = 5, max_width: int = 1024, pointer_fn=N
 
 # --------------------------------------------------------------------------- microphone
 
-def make_mic_track(device=None, level_cb=None):
+def make_mic_track(device=None, level_cb=None, cleanup=True):
     """Microphone as an aiortc AudioStreamTrack (sounddevice/PortAudio, 48 kHz mono s16)."""
     import av
     from aiortc import MediaStreamTrack
@@ -182,12 +185,11 @@ def make_mic_track(device=None, level_cb=None):
 
         def __init__(self):
             super().__init__()
-            self._q: "queue.Queue[np.ndarray]" = queue.Queue(maxsize=50)
+            self._q: "queue.Queue[np.ndarray]" = queue.Queue(maxsize=250)      # 5 s: a short hang must not cut words
             self._pts = 0
             self.muted = False
 
-            def cb(indata, frames, t, status):
-                block = indata[:, 0].copy()
+            def on_block(block):
                 if level_cb:
                     level_cb(float(np.sqrt(np.mean((block.astype(np.float32) / 32768.0) ** 2))))
                 try:
@@ -195,11 +197,20 @@ def make_mic_track(device=None, level_cb=None):
                 except queue.Full:
                     pass
 
-            self._stream = sd.InputStream(samplerate=AUDIO_RATE, channels=1, dtype="int16",
-                                          blocksize=AUDIO_SAMPLES, device=device, callback=cb)
+            from .platforms import current
+
+            opener = getattr(current(), "open_microphone", None)       # the platform's own way, with its noise filters
+            if opener is not None:
+                self._stream = opener(device, AUDIO_RATE, AUDIO_SAMPLES, on_block, cleanup=cleanup)
+                return
+            self._stream = sd.InputStream(samplerate=AUDIO_RATE, channels=1, dtype="int16", blocksize=AUDIO_SAMPLES,
+                                          device=device, callback=lambda data, _n, _t, _s: on_block(data[:, 0].copy()))
             self._stream.start()
 
         async def recv(self):
+            if self._pts == 0:          # drop what was recorded while connecting, or speech lags behind for good
+                while not self._q.empty():
+                    self._q.get_nowait()
             try:
                 block = await asyncio.to_thread(self._q.get, True, 0.5)
             except queue.Empty:
@@ -231,7 +242,7 @@ class Speaker:
 
     def __init__(self, device=None, level_cb=None):
         self.level_cb = level_cb
-        self._q: "queue.Queue[bytes | None]" = queue.Queue(maxsize=200)
+        self._q: "queue.Queue[bytes | None]" = queue.Queue(maxsize=2000)
         self._sd_stream = None
         self._proc = None
         self._buf = b""

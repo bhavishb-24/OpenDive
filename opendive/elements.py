@@ -40,7 +40,7 @@ MAX_IMAGE_WIDTH = 1280
 PROMPT = """You operate the user's real {desktop} for them, one step at a time, with tools.
 
 Each message shows the task, the steps already done, and the elements on screen NOW as
-[number] role "name" (x,y), x and y on a 0-1000 grid from the top left. The screenshot shows the same
+[number] role "name" (x,y), x and y {grid} from the top left. The screenshot shows the same
 numbers in coloured boxes, which are not part of the screen.
 
 Rules
@@ -148,7 +148,7 @@ def retry_after_s(err: Exception) -> float | None:
     if isinstance(err, (TimeoutError, asyncio.TimeoutError)) or type(err).__name__ == "APITimeoutError":
         return 45.0
     code = getattr(err, "status_code", None)
-    if code not in (429, 500, 502, 503, 504):
+    if code not in (429, 500, 502, 503, 504, 529):
         return None
     headers = getattr(getattr(err, "response", None), "headers", None) or {}
     try:
@@ -186,6 +186,11 @@ class ElementEngine(ActionEngine):
     """Same contract as ActionEngine (run_task, cancel, steer)."""
 
     provider = "gemini"
+    brand = "Gemini"
+    call_timeout_s: float | None = None          # None = CALL_TIMEOUT_S
+    max_loops: int | None = None                 # None = MAX_STEPS
+    grid_words = "on a 0-1000 grid"
+    send_name = _SEND_NAME
 
     def _end_plan(self, status: str) -> None:
         # the model finishes without a last update_plan, which would leave the final step unticked
@@ -272,9 +277,9 @@ class ElementEngine(ActionEngine):
             if not free:
                 wait = min(self._limited[m] for m in models) - now
                 if waited + wait > MAX_WAIT_S:
-                    raise QuotaError(f"Gemini is busy or out of free requests. Try again in {_human(wait)}.")
+                    raise QuotaError(f"{self.brand} is busy or out of free requests. Try again in {_human(wait)}.")
                 if wait > 2:
-                    self.ui.toast(f"Gemini rate limit · continuing in {wait:.0f} s")
+                    self.ui.toast(f"{self.brand} rate limit · continuing in {wait:.0f} s")
                 waited += wait
                 await asyncio.sleep(wait + 0.1)
                 continue
@@ -296,9 +301,25 @@ class ElementEngine(ActionEngine):
     async def _complete(self, model: str, ctx: _TaskCtx, messages: list) -> Any:
         return await asyncio.wait_for(self.client.chat.completions.create(
             model=model, messages=messages, tools=ctx.tools, tool_choice="required", temperature=0.2,
-            max_completion_tokens=1200, reasoning_effort="low"), CALL_TIMEOUT_S)
+            max_completion_tokens=1200, reasoning_effort="low"), self.call_timeout_s or CALL_TIMEOUT_S)
 
     # ------------------------------------------------------------------ what the model sees
+    def _grid(self, frame) -> tuple[float, float]:
+        """Width and height of the screen in the numbers the model reads and writes."""
+        return NORM, NORM
+
+    def _history(self, steps: list[str]) -> list[str]:
+        return steps[-12:]
+
+    def _desktop(self) -> tuple[str, str]:
+        """(what it is, useful shortcuts)"""
+        if host.IS_MAC:
+            return "Mac (macOS)", "cmd+l address bar, cmd+t new tab, cmd+w close, cmd+space Spotlight"
+        return "Linux desktop", "ctrl+l address bar, ctrl+t new tab, ctrl+w close tab"
+
+    def _more_rules(self) -> str:
+        return ""
+
     def _observe(self, frame) -> tuple[dict, str, str]:
         """(marks by number, element list text, front window line)."""
         from .grounding import mark_candidates
@@ -309,13 +330,14 @@ class ElementEngine(ActionEngine):
             self._all = es.elements if es is not None else []
             marks = mark_candidates(es.elements, 110) if es is not None else []
         r = frame.region
+        gw, gh = self._grid(frame)
         lines, size = [], 0
         for e in marks:
             if not e.name and e.source == "cv":
                 continue                               # visible in the picture, meaningless as text
             cx, cy = e.center
             line = (f'[{e.id}] {e.role} "{e.name[:40]}" ' if e.name else f"[{e.id}] {e.role} ") + \
-                f"({int((cx - r.x) / r.width * NORM)},{int((cy - r.y) / r.height * NORM)})"
+                f"({int((cx - r.x) / r.width * gw)},{int((cy - r.y) / r.height * gh)})"
             size += len(line) + 1
             if size > 6000:
                 lines.append("…")
@@ -324,22 +346,23 @@ class ElementEngine(ActionEngine):
         where = getattr(self.snapper, "describe", lambda: "")() if self.snapper is not None else ""
         return {e.id: e for e in marks}, "\n".join(lines) or "(no elements detected)", where
 
+    def _image_width(self, frame) -> int:
+        return MAX_IMAGE_WIDTH
+
     def _image(self, frame, marks: dict):
         from .capture import data_url, encode_image, resize_rgb
         from .geometry import model_size_for
         from .grounding import draw_marks
 
-        mw, mh, s = model_size_for(frame.width, frame.height, MAX_IMAGE_WIDTH)
+        mw, mh, s = model_size_for(frame.width, frame.height, self._image_width(frame))
         rgb = draw_marks(resize_rgb(frame.rgb(), mw, mh), list(marks.values()),
                          lambda x, y: ((x - frame.region.x) * s, (y - frame.region.y) * s))
         return data_url(*encode_image(rgb, 80))
 
     def _messages(self, ctx: _TaskCtx, body: str, image: str) -> list:
         mac = host.IS_MAC
-        system = PROMPT.format(
-            desktop="Mac (macOS)" if mac else "Linux desktop",
-            shortcuts="cmd+l address bar, cmd+t new tab, cmd+w close, cmd+space Spotlight" if mac
-            else "ctrl+l address bar, ctrl+t new tab, ctrl+w close tab")
+        desktop, shortcuts = self._desktop()
+        system = PROMPT.format(desktop=desktop, shortcuts=shortcuts, grid=self.grid_words)
         if mac:
             from .platforms.macos.apps import apps_with_sites
 
@@ -352,6 +375,7 @@ class ElementEngine(ActionEngine):
             system += "\n" + PLAN_NOTE
         if ASK_TO_SEND in ctx.tools:
             system += "\n" + SEND_NOTE
+        system += self._more_rules()
         return [{"role": "system", "content": system}, {"role": "user", "content": [
             {"type": "text", "text": body}, {"type": "image_url", "image_url": {"url": image}}]}]
 
@@ -367,7 +391,8 @@ class ElementEngine(ActionEngine):
         names = click_names(task) if ctx.intent == "act" else set()
         may_send = ASK_TO_SEND not in ctx.tools or bool(names)     # "click send" is the yes already
         frame, seen_at, idle = await asyncio.to_thread(self._loaded_frame), "", 0
-        for step in range(1, min(MAX_STEPS, self.cfg.max_steps) + 1):
+        most = self.max_loops or MAX_STEPS
+        for step in range(1, min(most, self.cfg.max_steps) + 1):
             self.ui.set_status(bus.THINKING)
             t0 = time.monotonic()
             marks, listing, where = await asyncio.to_thread(self._observe, frame)
@@ -382,7 +407,7 @@ class ElementEngine(ActionEngine):
                 notes.append("New instruction from the user (takes priority): " + self._steer.pop(0))
             body = "\n\n".join(p for p in (
                 context.strip()[-1200:], f"TASK: {task.strip()}",
-                "STEPS DONE:\n" + "\n".join(steps[-12:]) if steps else "", "\n".join(notes),
+                "STEPS DONE:\n" + "\n".join(self._history(steps)) if steps else "", "\n".join(notes),
                 f"ON SCREEN NOW: {where}\n{listing}",
                 "Is the task already complete? Then call finish. Otherwise do the next step." if steps else "") if p)
             hit = only_match(names, self._all, frame.region) if step == 1 else None
@@ -434,7 +459,7 @@ class ElementEngine(ActionEngine):
                     steps.append(f"{len(steps) + 1}. the user said yes: send it now, exactly as written")
                     frame = await asyncio.to_thread(self.capture.grab_now)
                     break                              # it may have waited a while: look again first
-                if name == "click" and not may_send and _SEND_NAME.fullmatch(_plain(self._clicked_name(c, marks))):
+                if name == "click" and not may_send and self.send_name.fullmatch(_plain(self._clicked_name(c, marks))):
                     steps.append(f"{len(steps) + 1}. click: not done, call ask_to_send first")
                     break
                 if moved_on and (name == "open" or any(args.get(k) is not None for k in ("element", "x", "to_element"))):
@@ -485,7 +510,7 @@ class ElementEngine(ActionEngine):
             else:
                 worked = worked and repeats > 0
                 frame = await asyncio.to_thread(self.capture.grab_now)
-        return TaskResult("failed", "That took more steps than I allow for one task, so I stopped.", MAX_STEPS)
+        return TaskResult("failed", "That took more steps than I allow for one task, so I stopped.", most)
 
     def _is_loading(self) -> bool:
         try:
@@ -549,6 +574,11 @@ class ElementEngine(ActionEngine):
         self.ui.set_cost(self.costs.label())
 
     # ------------------------------------------------------------------ tools
+    def _open(self, target: str) -> str:
+        from .fastpath import open_target
+
+        return open_target(target, self.cfg.browser)
+
     def _wait_opened(self, what: str, before, limit_s: float = 1.2) -> None:
         """Until the app or page shows up, at most as long as the fixed wait this replaces."""
         end = time.monotonic() + limit_s
@@ -578,8 +608,9 @@ class ElementEngine(ActionEngine):
             return (*st.mapper.region.clamp(*(await asyncio.to_thread(at, e) if at else e.center)), f'{e.role} "{e.name}"' if e.name else f"{e.role} [{e.id}]")
         if args.get("x") is None or args.get("y") is None:
             raise ValueError("give an element number")
-        fx = float(args["x"]) / NORM * st.frame.width
-        fy = float(args["y"]) / NORM * st.frame.height
+        gw, gh = self._grid(st.frame)
+        fx = float(args["x"]) / gw * st.frame.width
+        fy = float(args["y"]) / gh * st.frame.height
         sx, sy = st.mapper.frame_to_screen(fx, fy)
         if self.grounder is not None:
             sx, sy = await self._grounded_point(sx, sy, fx, fy, st)
@@ -601,9 +632,7 @@ class ElementEngine(ActionEngine):
                 self.ui.redraw()
                 return f"pointed at {what}" if out.startswith("ok") else out
             if name == "open":
-                from .fastpath import open_target
-
-                what = await asyncio.to_thread(open_target, str(args.get("target", "")), self.cfg.browser)
+                what = await asyncio.to_thread(self._open, str(args.get("target", "")))
                 st.acted, st.acted_mono = True, time.monotonic()
                 await asyncio.to_thread(self._wait_opened, what, st.frame)
                 return f"opened {what}"

@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 
 IS_MAC = sys.platform == "darwin"
+IS_WINDOWS = sys.platform == "win32"
 
 _MAC_WORDS = (
     ("the user's real Ubuntu Linux desktop (X11)", "the user's real Mac (macOS)"),
@@ -18,7 +19,11 @@ _MAC_WORDS = (
 
 
 def localize_prompt(text: str) -> str:
-    """The prompts are written for Linux; on a Mac name the right desktop and shortcuts."""
+    """The prompts are written for Linux; name the right desktop and shortcuts elsewhere."""
+    if IS_WINDOWS:
+        from .platforms.windows.prompts import localize_prompt as windows_words
+
+        return windows_words(text)
     if IS_MAC:
         for linux, mac in _MAC_WORDS:
             text = text.replace(linux, mac)

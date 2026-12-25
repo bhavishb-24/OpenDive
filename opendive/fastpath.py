@@ -151,11 +151,12 @@ def _app_name(cmd: list[str]) -> str:
 
 
 def search_in(name: str, q: str, play: bool = False, which: Callable[[str], str | None] | None = None,
-              web: bool = False) -> FastAction | None:
+              web: bool = False, app_cmd: Callable[[str], list[str] | None] | None = None) -> FastAction | None:
     """Search inside a known app or site; the installed app wins over its website, unless `web`."""
     name, q = name.strip().lower().removeprefix("the ").strip(), q.strip()
     label = f"Searching {name.title()} for {q}"
-    cmd = _app_cmd(name, which) if name in APP_SEARCH and host.IS_MAC and not web else None
+    links = host.IS_MAC and name in APP_SEARCH or (host.IS_WINDOWS or app_cmd) and name == "spotify"      # maps: is macOS only
+    cmd = (app_cmd(name) if app_cmd else _app_cmd(name, which)) if links and not web else None
     if cmd:
         follow = (f'Spotify shows the search results for "{q}". Play the first song in the list of songs by double-clicking '
                   "it. Finish once it is playing.") if play else ""
@@ -180,6 +181,10 @@ def _url_for(word: str) -> str | None:
 def _app_cmd(name: str, which: Callable[[str], str | None] | None = None) -> list[str] | None:
     if host.IS_MAC and which is None:
         from .platforms.macos.apps import app_command
+
+        return app_command(name)
+    if host.IS_WINDOWS and which is None:
+        from .platforms.windows.launcher import app_command
 
         return app_command(name)
     which = which or shutil.which
@@ -343,6 +348,14 @@ def parse_fast(text: str, models: list | None = None, which: Callable[[str], str
     return None
 
 
+def parse_here(text: str, models: list | None = None) -> FastAction | None:
+    """parse_fast for the running platform (its own app names and window tools)."""
+    from .platforms import current
+
+    fn = getattr(current(), "parse_fast", None)
+    return fn(text, models) if fn is not None else parse_fast(text, models)
+
+
 # --------------------------------------------------------------------------- execution
 
 class FastExecutor:
@@ -370,7 +383,7 @@ class FastExecutor:
             return None
 
     def _host_op(self, op: str, arg) -> bool:
-        """Platform hook: True when the step was handled (mac/apps.py)."""
+        """Platform hook: True when the step was handled (macos/apps.py, windows/launcher.py)."""
         return False
 
     def execute(self, fa: FastAction) -> str:

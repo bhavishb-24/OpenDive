@@ -116,6 +116,8 @@ class GeminiActionEngine(ActionEngine):
             mode = "off"
         intent = classify_intent(task) if self.cfg.guide_enforce else "act"
         tools = [*ANNOTATION_TOOLS, *GUIDE_TOOLS] + ([CLICK_ELEMENT_TOOL] if mode == "marks" else [])
+        if self.toolbox is not None:
+            tools += self.toolbox.tools()
         if getattr(self.cfg, "live_plan", True):
             tools.append(PLAN_TOOL)
         return _TaskCtx(model, mode, intent, tools)
@@ -125,7 +127,8 @@ class GeminiActionEngine(ActionEngine):
 
         tools = [types.Tool(computer_use=types.ComputerUse(environment=types.Environment.ENVIRONMENT_DESKTOP)),
                  types.Tool(function_declarations=[_decl(t) for t in ctx.tools])]
-        kw: dict = {"system_instruction": localize_prompt(GEMINI_PROMPT) + (PLAN_PROMPT if getattr(self.cfg, "live_plan", True) else ""), "tools": tools,
+        kw: dict = {"system_instruction": localize_prompt(GEMINI_PROMPT) + (PLAN_PROMPT if getattr(self.cfg, "live_plan", True) else "")
+                    + (self.toolbox.prompt() if self.toolbox is not None else ""), "tools": tools,
                     "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True)}
         lvl = effort or ("minimal" if self.cfg.speed == "fastest" else "low")
         kw["thinking_config"] = types.ThinkingConfig(thinking_level=lvl)
@@ -314,8 +317,9 @@ class GeminiActionEngine(ActionEngine):
             else:
                 st.stop = TaskResult("denied", "Okay, I won't do that.")
                 return {"status": "denied by user"}
-        if name in {t["name"] for t in (*ANNOTATION_TOOLS, *GUIDE_TOOLS, CLICK_ELEMENT_TOOL, PLAN_TOOL)}:
-            item = {"type": "function_call", "name": name, "arguments": json.dumps(_denorm_tool_args(args, st, self)),
+        ours = self.toolbox is not None and self.toolbox.owns(name)
+        if ours or name in {t["name"] for t in (*ANNOTATION_TOOLS, *GUIDE_TOOLS, CLICK_ELEMENT_TOOL, PLAN_TOOL)}:
+            item = {"type": "function_call", "name": name, "arguments": json.dumps(args if ours else _denorm_tool_args(args, st, self)),
                     "call_id": call.id}
             before = len(st.calls_out)
             await self._do_function_call(item, st, progress)
@@ -443,14 +447,14 @@ class GeminiActionEngine(ActionEngine):
                 await asyncio.to_thread(self.inp.keypress, ["Return"])
             return
         if t == "navigate":
-            import shutil
-            import subprocess
+            from .platforms import current
 
             url = a.get("url", "")
-            opener = "open" if host.IS_MAC else "xdg-open"
-            if url.startswith(("http://", "https://")) and shutil.which(opener):
-                subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
+            if url:
+                try:
+                    await asyncio.to_thread(current().open_target, url)
+                except Exception as e:
+                    log.warning("could not open %s: %s", url, e)
             return
         await super()._do_action(a, st)
 
@@ -597,12 +601,16 @@ class GeminiLiveSession(LiveSession):
         self._last_error: BaseException | None = None
 
     # ---- config
+    def _speech_hint(self) -> str:
+        hint = getattr(getattr(self.engine, "toolbox", None), "speech_hint", None)      # Windows
+        return hint() if hint is not None else ""
+
     def live_config(self):
         from google.genai import types
 
         kw: dict = dict(
             response_modalities=["AUDIO"],
-            system_instruction=localize_prompt(GEMINI_LIVE_INSTRUCTIONS),
+            system_instruction=localize_prompt(GEMINI_LIVE_INSTRUCTIONS) + self._speech_hint(),
             tools=[types.Tool(function_declarations=[types.FunctionDeclaration(
                 name=COMPUTER_TASK_TOOL["name"], description=COMPUTER_TASK_TOOL["description"],
                 parameters_json_schema=COMPUTER_TASK_TOOL["parameters"], behavior=types.Behavior.NON_BLOCKING)])],

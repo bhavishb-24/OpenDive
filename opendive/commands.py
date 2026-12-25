@@ -17,7 +17,7 @@ from .config import KNOWN_MODELS
 
 @dataclass
 class Command:
-    kind: str        # "model" | "speed" | "faster" (the quick model)
+    kind: str        # "model" | "speed" | "faster" (the quick model) | "quit"
     value: str
 
 
@@ -51,6 +51,7 @@ def model_aliases(models: list[str], include_known: bool = True) -> dict[str, st
 
 
 _LEAD = r"(?:(?:hey|ok|okay|please|now|can you|could you|opendive)[, ]+)*"
+_QUIT = re.compile(_LEAD + r"(?:quit|exit|close|shut down|turn off) (?:open ?dive|yourself)(?: please| now)?$")
 _MODEL_RX = re.compile(
     _LEAD + r"(?:switch|change|swap|set|go|move|flip)(?: back)?(?: over)?(?: the)?(?: action)?(?: model)?(?: (?:to|over to|into))? "
     r"(?:the )?(?P<m>.+?)(?: model)?(?: please)?$"
@@ -68,6 +69,8 @@ def parse_command(text: str, models: list[str] | None = None, include_known: boo
     t = t.replace("gpt six", "gpt 6").replace("g p t", "gpt")
     if not t or len(t.split()) > 9:
         return None
+    if _QUIT.fullmatch(t):
+        return Command("quit", "")
     if _SPEED_FAST.fullmatch(t):
         return Command("speed", "fastest")
     if _SPEED_DEFAULT.fullmatch(t):

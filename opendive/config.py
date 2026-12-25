@@ -2,7 +2,7 @@
 
 Sources, later wins:
   1. built-in defaults (below)
-  2. ~/.config/opendive/config.toml   (or $OPENDIVE_CONFIG)
+  2. ~/.config/opendive/config.toml   (Windows: %APPDATA%\\opendive\\config.toml; or $OPENDIVE_CONFIG)
   3. environment variables (OPENAI_API_KEY, OPENAI_BASE_URL, OPENDIVE_*)
   4. CLI flags (applied by main.py)
 """
@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -27,8 +28,13 @@ except ModuleNotFoundError:  # Python 3.10
         _toml = None  # type: ignore
 
 EMBER = "#FF6B4A"
-PROVIDERS = ("openai", "gemini")
+PROVIDERS = ("openai", "gemini")       # Windows has more: platforms/windows/providers.py
 CURSOR_MODES = ("auto", "mpx", "snapback", "shared")
+IS_WINDOWS = sys.platform == "win32"
+# Windows reserves most Win+key shortcuts for itself; Ctrl+Shift+Space is also what ChatGPT's Skydive uses there
+DEFAULT_HOTKEY, DEFAULT_TEXT_HOTKEY = (("<Control><Shift>space", "<Control><Alt>space") if IS_WINDOWS else
+                                       ("<Ctrl><Alt>space", "<Ctrl><Alt>t") if sys.platform == "darwin" else
+                                       ("<Super><Shift>space", "<Super><Shift>t"))
 
 import logging as _logging
 
@@ -36,7 +42,8 @@ _log = _logging.getLogger("opendive.config")
 
 
 def config_dir() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    base = os.environ.get("XDG_CONFIG_HOME") or (os.environ.get("APPDATA") if IS_WINDOWS else None) \
+        or os.path.join(os.path.expanduser("~"), ".config")
     return Path(base) / "opendive"
 
 
@@ -165,6 +172,7 @@ class Config:
     video_idle_width: int = 768         # resolution when idle
     video_pause_after_idle_s: int = 45  # stop sending video after this long idle (0 = never); resumes on speech
     live_idle_timeout_s: int = 30       # speech wake policy: standby after N s of silence (0 = always active)
+    live_transport: str = "auto"        # "auto" (WebRTC, else WebSocket) | "webrtc" | "websocket" (network blocks UDP)
     monitor: int = 0                    # 0 = whole virtual screen (all monitors), N = monitor N only
     draw_pointer_in_video: bool = True
 
@@ -178,8 +186,8 @@ class Config:
     max_task_seconds: int = 600
     api_safety_checks: str = "ask"      # OpenAI pending_safety_checks: "ask" (yes/no) | "acknowledge" (never pause)
     use_atspi: bool = True              # snap clicks to accessible element bounds when available
-    hotkey: str = "<Ctrl><Alt>space" if _MAC else "<Super><Shift>space"
-    text_hotkey: str = "<Ctrl><Alt>t" if _MAC else "<Super><Shift>t"
+    hotkey: str = DEFAULT_HOTKEY
+    text_hotkey: str = DEFAULT_TEXT_HOTKEY
     show_cost_pill: bool = True
     accent: str = EMBER
 
@@ -217,6 +225,7 @@ class Config:
 
     # --- v0.3 ------------------------------------------------------------------------
     provider: str = "gemini" if _MAC else "openai"      # "openai" | "gemini" (Gemini REPLACES OpenAI entirely when chosen)
+    providers: dict = field(default_factory=dict)       # Windows: {"anthropic": {"api_key", "model", ...}} from the [anthropic] ... tables
     gemini_api_key: str = ""            # or [gemini] api_key, or env GEMINI_API_KEY / GOOGLE_API_KEY
     gemini_live_model: str = "gemini-live-1"          # Live API (BidiGenerateContent, google-genai SDK)
     gemini_action_model: str = "gemini-helium"        # Computer Use tool (ENVIRONMENT_DESKTOP)
@@ -240,10 +249,25 @@ class Config:
     warm_connections: bool = True       # keep HTTP connections to the action model warm while you speak
     precompute_marks: bool = True       # compute set-of-marks in the background while you speak
     # cursor
+    # cost (see tiers.py): "" / "best" = action_model for everything; "balanced" = Luna for questions and tools, the
+    # action model as soon as something has to be clicked; "saver" = Luna first, the action model when it gets stuck
+    cost_mode: str = ""
+    live_video: bool = True             # stream the screen to GPT-Live (+$0.02/min); the action model looks for itself
+    live_end_idle_s: int = 0            # end the voice session after this long without use (0 = stay on standby)
+    speech_pause: str = "normal"        # how long you may pause while speaking: "short" | "normal" | "long"
+    speech_language: str = ""           # Windows: two-letter codes ("de,en"); "" = the languages set up in Windows
+    voice_service: str = ""             # Windows: openai | groq | mistral | gemini listens when the provider cannot; "" = automatic
+    reply_language: str = ""            # Windows: two-letter code; "" = the language of the request
+    speech_words: list = field(default_factory=list)      # Windows: names and words that are often misheard
+    mic_cleanup: bool = True            # Windows: noise and echo filters, and turns a quiet microphone up
+    allow_commands: bool = True         # Windows: PowerShell commands; each one is shown and asked for
+    close_to_tray: bool = False         # Windows: closing the window keeps OpenDive running next to the clock
+    private_apps: list = field(default_factory=lambda: ["1Password", "Bitwarden", "KeePass", "KeePassXC", "Dashlane",
+                                                        "LastPass", "Proton Pass"])   # Windows: blacked out in every picture
     cursor_mode: str = "snapback"       # snapback (default since 0.3.1: Ember cursor drawn by the overlay, real pointer borrowed + restored) | auto/mpx (experimental MPX second pointer; can break keyboard focus in GTK apps) | shared
     cursor_fallback_apps: list = field(default_factory=lambda: ["Wine", "steam", "java", "VirtualBox Machine"])
     # cpu
-    video_encoder: str = "auto"         # auto (VAAPI h264 on Intel iGPU, else software) | vaapi | software
+    video_encoder: str = "auto"         # auto (VAAPI h264 on Intel iGPU, else software) | vaapi | software | hardware (Windows: try the GPU)
     vaapi_device: str = "/dev/dri/renderD128"
     video_on_change: bool = True        # send video frames only when the screen changed (+1 keyframe/s)
     capture_damage: bool = True         # XDamage-driven capture: no grabs while nothing on screen changes
@@ -251,10 +275,11 @@ class Config:
     settings_first_run_done: bool = False
 
     # --- v0.4 ------------------------------------------------------------------------
-    daily_spend_cap_usd: float = 2.00   # stop + refuse new tasks once today's spend reaches this (0 = off)
+    daily_spend_cap_usd: float = 0.0 if IS_WINDOWS else 2.00   # stop + refuse new tasks once today's spend reaches this (0 = off)
     daily_token_cap: int = 2_000_000    # same, in tokens, for Gemini without configured prices (0 = off)
     settings_theme: str = "system"      # settings app: system (GTK prefer-dark / XFCE theme) | light | dark
-    palette_hotkey: str = "<Ctrl><Alt>p" if _MAC else "<Super>space"  # command palette (typed box); also in the tray menu
+    palette_hotkey: str = "<Ctrl><Alt>p" if _MAC else "" if IS_WINDOWS else "<Super>space"  # Windows: part of the text box;
+    # command palette (typed box); also in the tray menu
     check_updates: bool = True          # Mac download: ask GitHub once a day for a new version
     live_plan: bool = True              # multi-step tasks show a tiny checklist under the pill
     teach_screenshot_interval_s: float = 2.0  # teach mode: periodic screenshots while recording
@@ -307,6 +332,12 @@ def _coerce(name: str, raw: Any) -> Any:
     return raw
 
 
+def real_key(key: str) -> str:
+    """An API key as the user means it: the "sk-..." placeholder of the sample config counts as no key."""
+    k = (key or "").strip()
+    return "" if k.rstrip(".") in ("sk-", "sk") or k.endswith("...") else k
+
+
 class ConfigError(Exception):
     pass
 
@@ -342,6 +373,16 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
         for k, v in g.items():
             if k != "api_key" and ("gemini_" + k) in _FIELDS:
                 flat.setdefault("gemini_" + k, v)
+    more = _more_providers()
+    tables = {}
+    for name, p in more.items():
+        t = dict(raw[name]) if isinstance(raw.get(name), dict) else {}
+        if p.env and env.get(p.env):
+            t["api_key"] = env[p.env]
+        if "api_key" in t:
+            t["api_key"] = real_key(str(t["api_key"]))
+        if t:
+            tables[name] = t
     def put(k, v, src):
         try:
             data[k] = _coerce(k, v)
@@ -349,8 +390,10 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
             if strict:
                 raise ConfigError(f"{src}: bad value for {k}: {v!r}") from e
             warnings.append(f"ignoring bad value for {k} in {src}: {v!r}")
+    if "daily_limit_usd" in flat:                  # what the Windows port called it before 0.5
+        flat.setdefault("daily_spend_cap_usd", flat["daily_limit_usd"])
     for k, v in flat.items():
-        if k in _FIELDS and k not in ("explicit", "prices_for", "load_warnings"):
+        if k in _FIELDS and k not in ("explicit", "prices_for", "load_warnings", "providers"):
             put(k, v, str(p))
     if env.get("OPENAI_API_KEY"):
         data["api_key"] = env["OPENAI_API_KEY"]
@@ -360,13 +403,17 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
     if gkey:
         data["gemini_api_key"] = gkey
     for name in _FIELDS:
-        if name in ("explicit", "prices_for", "load_warnings"):
+        if name in ("explicit", "prices_for", "load_warnings", "providers"):
             continue
         ev = env.get("OPENDIVE_" + name.upper())
         if ev is not None:
             put(name, ev, "OPENDIVE_" + name.upper())
+    for k in ("api_key", "gemini_api_key"):
+        if k in data:
+            data[k] = real_key(data[k])
     explicit = frozenset(data)
     cfg = Config(**data)
+    cfg.providers = tables
     cfg.explicit = explicit
     cfg.load_warnings = warnings
     for w in warnings:
@@ -375,7 +422,7 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
         cfg.prices_for = cfg.action_model
     if cfg.speed not in SPEED_PROFILES:
         cfg.speed = "default"
-    if cfg.provider not in PROVIDERS:
+    if cfg.provider not in PROVIDERS and cfg.provider not in more:
         warnings.append(f"unknown provider {cfg.provider!r}; using openai")
         cfg.provider = "openai"
     if cfg.settings_theme not in ("system", "light", "dark"):
@@ -397,8 +444,20 @@ def load_config(path: Path | None = None, env: dict[str, str] | None = None, str
     return cfg
 
 
+def _more_providers() -> dict:
+    if not IS_WINDOWS:
+        return {}
+    from .platforms.windows.providers import PROVIDERS as more
+
+    return more
+
+
 def has_key(cfg: "Config") -> bool:
     """Is there an API key for the selected provider?"""
+    if cfg.provider in _more_providers():
+        from .platforms.windows.providers import ready
+
+        return ready(cfg)
     return bool(cfg.gemini_api_key if cfg.provider == "gemini" else cfg.api_key)
 
 
@@ -440,6 +499,18 @@ def _toml_value(v: Any) -> str:
     return json.dumps(str(v))          # basic TOML string (JSON escaping is TOML-compatible)
 
 
+def _replace(src: str, dst: Path) -> None:
+    """os.replace; on Windows it fails for a moment while another process (settings window) reads the file."""
+    for attempt in range(20):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if not IS_WINDOWS or attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
 def persist_settings(updates: dict[str, Any], path: Path | None = None, table: str = "opendive") -> Path:
     """Write `updates` into config.toml's [opendive] table, keeping every other line and comment.
 
@@ -448,7 +519,7 @@ def persist_settings(updates: dict[str, Any], path: Path | None = None, table: s
     the file, so a write can never leave you with a broken config. Permissions are preserved (600).
     """
     p = path or config_path()
-    text = p.read_text() if p.exists() else ""
+    text = p.read_text(encoding="utf-8") if p.exists() else ""
     lines = text.splitlines()
     header = next((i for i, l in enumerate(lines) if re.match(r"^\s*\[" + re.escape(table) + r"\]\s*(#.*)?$", l)), None)
     if header is None and table != "opendive":
@@ -484,10 +555,10 @@ def persist_settings(updates: dict[str, Any], path: Path | None = None, table: s
     mode = (os.stat(p).st_mode & 0o777) if p.exists() else 0o600
     fd, tmp = tempfile.mkstemp(prefix=".config.", dir=str(p.parent))
     try:
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(new)
         os.chmod(tmp, mode)
-        os.replace(tmp, p)
+        _replace(tmp, p)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -513,7 +584,7 @@ def migrate_config(path: Path | None = None) -> list[str]:
     if not p.exists() or _toml is None:
         return []
     try:
-        raw = _toml.loads(p.read_text())
+        raw = _toml.loads(p.read_text(encoding="utf-8"))
     except ValueError:
         return []                               # broken file: leave it alone, doctor reports it
     have = set(raw.get("opendive", {}) if isinstance(raw.get("opendive"), dict) else {})
@@ -545,6 +616,7 @@ video_fps = 5              # while active
 video_fps_idle = 1
 video_pause_after_idle_s = 45
 live_idle_timeout_s = 30   # standby billing ($0.02/min) when nobody speaks
+live_transport = "auto"    # auto | webrtc | websocket (for networks that block UDP; Live then gets no video)
 monitor = 0                # 0 = all monitors
 show_cost_pill = true
 hotkey = "{hotkey}"
@@ -563,7 +635,7 @@ video_on_change = true
 capture_damage = true
 overlay_idle_animation = true
 # --- v0.4 ---
-daily_spend_cap_usd = 2.00 # stop and refuse new tasks once today's spend reaches this (0 = off)
+daily_spend_cap_usd = {cap} # stop and refuse new tasks once today's spend reaches this (0 = off)
 settings_theme = "system"  # system | light | dark  (settings window)
 palette_hotkey = "{palette}"   # command palette
 check_updates = true       # mac download: ask github once a day for a new version
@@ -571,13 +643,14 @@ live_plan = true           # checklist under the pill for multi-step tasks
 
 [gemini]
 api_key = ""               # or export GEMINI_API_KEY=...
-""".replace("{hotkey}", Config.hotkey).replace("{provider}", Config.provider).replace("{palette}", Config.palette_hotkey)
+""".replace("{hotkey}", Config.hotkey).replace("{provider}", Config.provider).replace("{palette}", Config.palette_hotkey).replace(
+    "{cap}", f"{Config.daily_spend_cap_usd:.2f}")
 
 
 def write_sample_config(path: Path | None = None) -> Path:
     p = path or config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     if not p.exists():
-        p.write_text(SAMPLE_CONFIG)
+        p.write_text(SAMPLE_CONFIG, encoding="utf-8")
         os.chmod(p, 0o600)
     return p

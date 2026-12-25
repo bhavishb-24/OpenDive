@@ -28,6 +28,11 @@ log = logging.getLogger("opendive")
 # --------------------------------------------------------------------------- backend (asyncio thread)
 
 class Backend:
+    quiet_typing = False                         # GUI hook: typing while paused runs the task without opening the microphone
+    extra_command = None                         # GUI hook: (text) -> reply when the platform handled it (routines)
+    _quiet = None
+    _talk: list = []                             # requests and answers of the last minutes, for follow-ups
+    other = False
     provider = "openai"        # class defaults keep partially constructed Backends (tests, tools) consistent
     runner = None
     recorder = None
@@ -39,20 +44,25 @@ class Backend:
         from .annotations import AnnotationLayer
         from .capture import ScreenCapture
         from .costs import CostMeter
-        from .input import InputController, make_backend as make_input_backend
+        from .input import InputController
+        from .platforms import current
         from .safety import ConfirmationGate
 
+        plat = current()
+
         self.cfg, self.ui, self.text_only = cfg, ui, text_only
-        self.provider = cfg.provider if cfg.provider in ("openai", "gemini") else "openai"
-        self.loop = asyncio.new_event_loop()
+        self.other = host.IS_WINDOWS and cfg.provider not in ("openai", "gemini")     # Claude, Grok, ... (platforms/windows/providers.py)
+        self.provider = cfg.provider if self.other or cfg.provider in ("openai", "gemini") else "openai"
+        self.loop = getattr(plat, "new_event_loop", asyncio.new_event_loop)()
         self.thread = threading.Thread(target=self._run_loop, name="opendive-backend", daemon=True)
-        self.capture = ScreenCapture(fps=cfg.capture_fps, kind=cfg.capture_backend, monitor=cfg.monitor,
-                                     damage=cfg.capture_damage, idle_fps=2, exclude=ui.exclusion_rects).start()
+        self.capture = ScreenCapture(plat.make_capture_backend(cfg.capture_backend, cfg.monitor, cfg.capture_fps),
+                                     fps=cfg.capture_fps, damage=cfg.capture_damage, idle_fps=2,
+                                     exclude=ui.exclusion_rects).start()
         self.capture.sleep_when_idle = host.IS_MAC
         p = cfg.profile
         snapback = False
         if dry_run:
-            ib = make_input_backend("dry-run")
+            ib = plat.make_input_backend("dry-run")
         else:
             try:
                 from .cursor import make_cursor_backend
@@ -60,7 +70,10 @@ class Backend:
                 ib, snapback = make_cursor_backend(cfg.cursor_mode, cfg.cursor_fallback_apps, cfg.wayland_input)
             except Exception as e:
                 log.warning("cursor backend failed (%s); using the shared pointer", e)
-                ib = make_input_backend("auto")
+                ib = plat.make_input_backend("auto")
+        if hasattr(ib, "on_blocked"):
+            ib.on_notice = ui.toast
+            ib.on_blocked = lambda title: ui.toast(f"“{title[:40]}” runs as administrator, so Windows blocks OpenDive there")
         self.inp = InputController(ib, p.glide_ms, p.type_delay_ms, on_cursor=ui.agent_cursor, on_action=ui.action_pulse,
                                    snapback=snapback)
         self.annotations = AnnotationLayer(on_change=ui.redraw)
@@ -70,8 +83,8 @@ class Backend:
         snapper = None
         if cfg.use_atspi:
             try:
-                if host.IS_MAC:
-                    from .platforms.macos import AccessibilitySnapper
+                if host.IS_MAC or host.IS_WINDOWS:
+                    AccessibilitySnapper = plat.AccessibilitySnapper
                 else:
                     from .atspi import AccessibilitySnapper
 
@@ -90,8 +103,16 @@ class Backend:
             log.info("grounding unavailable: %s", e)
         self.client = self._make_client()
         action_client = self.client
-        if self.fast_elements:
+        if self.other:
+            from .platforms.windows.more_engine import ProviderEngine as engine_cls
+            from .platforms.windows.providers import chat_for
+
+            action_client = chat_for(cfg)
+        elif self.fast_elements:
             from .elements import BASE_URL, ElementEngine as engine_cls
+
+            if host.IS_WINDOWS:
+                from .platforms.windows.more_engine import WindowsElements as engine_cls
 
             action_client = self._openai_client(cfg.gemini_api_key, BASE_URL, max_retries=0)    # it does its own failover
         elif self.provider == "gemini":
@@ -111,8 +132,11 @@ class Backend:
 
                 fast = MacFastExecutor(self.inp, cfg.browser, snapper) if cfg.fast_path else None
             else:
-                fast = FastExecutor(self.inp, cfg.browser) if cfg.fast_path else None
+                make_fast = getattr(plat, "make_fast_executor", FastExecutor)
+                fast = make_fast(self.inp, cfg.browser) if cfg.fast_path else None
             self.runner = IntentRunner(self.engine, fast, self.capture, ui)
+        self._talk = []
+        self.on_quit = None                      # GUI hook: "quit OpenDive", said or typed
         self.on_settings_changed = None          # GUI hook (tray radio items)
         ui.set_model(self.model_status())
         self.session = None
@@ -146,6 +170,10 @@ class Backend:
         self._cfg_mtime = _mtime(config_path())
 
     def active_model(self) -> str:
+        if self.other:
+            from .platforms.windows import providers
+
+            return providers.model(self.cfg)
         return getattr(self.cfg, self._model_key)
 
     @property
@@ -159,11 +187,29 @@ class Backend:
             "gemini_action_model" if self.provider == "gemini" else "action_model"
 
     def model_list(self) -> list:
+        if self.other:
+            from .platforms.windows import providers
+
+            return providers.models(self.cfg)
         return list(self.cfg.gemini_elements_models if self.fast_elements else
                     self.cfg.gemini_models if self.provider == "gemini" else self.cfg.models)
 
+    @property
+    def voice_provider(self) -> str:
+        """Who holds the live conversation: "openai", "gemini", or "" when nobody can."""
+        if not self.other:
+            return self.provider
+        from .platforms.windows.voices import talker
+
+        return talker(self.cfg)
+
     def _make_client(self):
-        if self.provider == "gemini":
+        if self.other:                           # for the voice and for looking things up; the engine has its own
+            if not (self.cfg.api_key or self.voice_provider):
+                return None
+            if self.voice_provider != "gemini":
+                return self._openai_client(self.cfg.api_key, self.cfg.base_url)
+        if self.provider == "gemini" or self.other:
             from .gemini import make_client
 
             return make_client(self.cfg.gemini_api_key)
@@ -288,11 +334,15 @@ class Backend:
             self.stop_or_end()
         if host.IS_MAC:
             from .platforms.macos.teach_source import MacRecordSource as Source
+        elif host.IS_WINDOWS:
+            from .platforms.windows.teach_source import WindowsRecordSource as Source
         else:
             from .teach import X11RecordSource as Source
 
         if host.IS_MAC:
             self.capture.sleep_when_idle = False       # each click is remembered with a picture of what was there
+            self.capture.set_active(True)
+        elif host.IS_WINDOWS:
             self.capture.set_active(True)
         self.recorder.start(name)
         self._rec_source = Source(self.recorder, self.inp.injected_recently)
@@ -300,15 +350,22 @@ class Backend:
             self._stop_source()
             self.recorder.cancel()
             return "Teach mode needs the Accessibility permission. Allow it in Settings." if host.IS_MAC else \
+                "I can't follow your mouse and keyboard right now. Restart OpenDive and try again." if host.IS_WINDOWS else \
                 "Teach mode needs python-xlib and the X RECORD extension."
         self.ui.set_sticky_status(bus.RECORDING)
+        if host.IS_WINDOWS:
+            from .platforms.windows.hotkeys import pretty_accel
+
+            return f"Show me{f' “{name}”' if name else ''}. When you're finished, press {pretty_accel(self.cfg.text_hotkey)} and choose Done."
         return "Recording - show me the task, then say “done, call it …”." if not name else \
             f"Recording “{name}” - show me, then say “done”."
 
     def stop_teaching(self, name: str = "") -> str:
-        self._stop_source()
+        note = self._stop_source()
         skill = self.recorder.stop(name)
         self.ui.set_sticky_status(None)
+        if note:
+            self.ui.toast(note)
         if skill is None or not skill.steps:
             return "Nothing was recorded."
         if not (name or self.recorder.name):
@@ -328,13 +385,18 @@ class Backend:
             return f"Couldn't save the skill: {e}"
         return f"Saved “{skill.name}” ({len(skill.steps)} steps). Say “do {skill.name}” any time."
 
-    def _stop_source(self):
+    def _stop_source(self) -> str:
+        """Returns what the user should know about the recording ("" = nothing)."""
+        note = ""
         if self._rec_source is not None:
             self._rec_source.stop()
-            self._rec_source = None
+            note, self._rec_source = getattr(self._rec_source, "note", ""), None
+            if host.IS_WINDOWS and self.session is None:
+                self.capture.set_active(False)
             if host.IS_MAC:
                 self.capture.set_active(False)
                 self.capture.sleep_when_idle = not self.live
+        return note
 
     async def _replay(self, name: str):
         from .teach import Replayer
@@ -349,11 +411,15 @@ class Backend:
         self.ui.set_status(bus.WORKING)
         self.ui.task_cursor(True)
         self.capture.set_active(True)
+        if host.IS_WINDOWS:                       # one mouse for two: hide the user's pointer, wait while they move it
+            self.inp.task_begin()
         try:
             rp = Replayer(self.engine, self.inp, self.capture, self.snapper, self.grounder, self.ui)
             status, summary = await rp.run(skill)
             log.info("replay %s: %s via %s", name, status, [x["via"] for x in rp.log])
         finally:
+            if host.IS_WINDOWS:
+                self.inp.task_end()
             self.ui.task_cursor(False)
             self.capture.set_active(False)
             self.ui.set_status(self.engine.idle_status if host.IS_MAC else bus.LISTENING if self.session else bus.PAUSED)
@@ -387,7 +453,7 @@ class Backend:
             self.ui.toast(self.spend.refusal())
             self.ui.set_status(bus.READY if host.IS_MAC else bus.PAUSED)
             return
-        from .live import LiveSession, TextSession
+        from .live import LiveSession, TextSession, friendly_error
 
         self.engine.calibration = self._load_cal()
         typed = typed or self.text_only
@@ -402,7 +468,7 @@ class Backend:
             # silent bubbles (default): the voice model's audio is received but never played, so no output stream
             self.speaker = (Speaker(self.cfg.output_device, level_cb=None)
                             if self.cfg.reply_mode in ("voice", "both") else None)
-            if self.provider == "gemini":
+            if self.voice_provider == "gemini":
                 from .gemini import GeminiLiveSession
 
                 self.session = GeminiLiveSession(self.cfg, self.engine, self.capture, self.ui, client=self.client,
@@ -412,7 +478,9 @@ class Backend:
                                            speaker=self.speaker, runner=self.runner)
         self.session.on_command = self.handle_command
         self.session.on_idle = self.end_session
-        self.session.on_lost = (lambda e: self.call(self._voice_lost(e))) if host.IS_MAC else None
+        s = self.session
+        s.on_lost = (lambda e: self.call(self._voice_lost(e))) if host.IS_MAC else \
+            (lambda why: asyncio.ensure_future(self._session_lost(s, why)))
         try:
             await self.session.connect()
         except Exception as e:
@@ -420,7 +488,7 @@ class Backend:
             await self._drop_session()
             if not typed and await self._backup_voice(e):
                 return
-            self.ui.toast(f"Could not connect: {str(e)[:120]}")
+            self.ui.toast(friendly_error(e))
             self.ui.set_status(bus.PAUSED)
             self.capture.sleep_when_idle = host.IS_MAC
 
@@ -432,6 +500,12 @@ class Backend:
                 await s.close()
             except Exception:
                 pass
+
+    async def _session_lost(self, s, why: str):
+        """The session ended by itself (connection lost, idle): show it, instead of an orb that seems to listen."""
+        if self.session is s:
+            await self._end_session()
+            self.ui.toast(why)
 
     async def _voice_lost(self, err):
         """The live voice stopped in the middle of a session."""
@@ -501,9 +575,35 @@ class Backend:
             self.loop.call_soon_threadsafe(self.session.stop_task)
         elif self.session is not None:
             self.end_session()
+        elif self._quiet is not None and (busy or self.gate.waiting):
+            if self.gate.waiting:
+                self.gate.answer(False)
+            self.loop.call_soon_threadsafe(self._quiet.stop_task)
+
+    async def _submit_quiet(self, text: str):
+        """One typed request with no voice session: no microphone, no session cost."""
+        from .live import TextSession
+
+        if self._quiet is not None:              # replaces the running request, or answers its question
+            return self._quiet.submit_text(text)
+        self.engine.calibration = self._load_cal()
+        s = self._quiet = TextSession(self.engine, self.ui, runner=self.runner)
+        s.history = self._talk
+        s.on_command, s.loop = self.handle_command, asyncio.get_running_loop()
+        self.gate.bind(s.loop)
+        s.submit_text(text)
+        await asyncio.sleep(0)
+        while self.engine.busy or (self.runner is not None and self.runner.busy) or (s._task is not None and not s._task.done()):
+            await asyncio.sleep(0.05)
+        if self._quiet is s:
+            self._quiet = None
+            if self.session is None:
+                self.ui.set_status(bus.PAUSED)
 
     def submit_text(self, text: str):
         async def go():
+            if self.session is None and self.quiet_typing:
+                return await self._submit_quiet(text)
             if self.session is None:
                 await self._start_session(typed=host.IS_MAC)
             if self.session is not None:
@@ -547,6 +647,22 @@ class Backend:
         if model == self.active_model():
             msg = f"Already using {model_label(model)}."
             self.ui.toast(msg)
+            return msg
+        if self.other:
+            from .platforms.windows import providers
+
+            mine = self.cfg.providers.setdefault(self.provider, {})
+            mine["model"] = model
+            p = providers.prices(self.cfg)
+            self.costs.set_prices(*(p or (0.0, 0.0, 0.0)))
+            self.costs.unpriced = p is None
+            if persist:
+                persist_settings({"model": model}, table=self.provider)
+            msg = f"Switched to {model_label(model)}"
+            self.ui.toast(msg)
+            self.ui.set_model(self.model_status())
+            if self.on_settings_changed:
+                self.on_settings_changed()
             return msg
         if self.provider == "gemini":
             choices = self.model_list()
@@ -593,10 +709,17 @@ class Backend:
         """Local commands ("switch to luna", "fastest mode"). Returns the reply when handled."""
         from .commands import parse_command
 
+        if self.extra_command is not None:
+            reply = self.extra_command(text)
+            if reply:
+                return reply
         tc = self.teach_command(text)
         if tc is not None:
             return tc or None
         cmd = parse_command(text, self.model_list(), include_known=self.provider == "openai")
+        if cmd is not None and cmd.kind == "quit" and self.on_quit is not None:
+            self.loop.call_later(1.2, self.on_quit)
+            return "Closing OpenDive. Bye!"
         if cmd is None:
             return None
         if cmd.kind == "model":
@@ -656,6 +779,8 @@ class Backend:
         except Exception:
             pass
         self.capture.stop()
+        if hasattr(self.inp.b, "close"):
+            self.inp.b.close()
         remove = getattr(self.inp.b, "remove", None)       # MPX master: never leave it behind
         if remove is not None:
             try:
@@ -704,6 +829,10 @@ def _active_window_title() -> str:
         from .platforms.macos.apps import frontmost_name
 
         return frontmost_name()[:60]
+    if host.IS_WINDOWS:
+        from .platforms.windows.teach_source import front_title
+
+        return front_title()
     if os.environ.get("XDG_SESSION_TYPE") == "wayland":
         return ""
     try:
@@ -1040,7 +1169,10 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
         from .platforms.macos.doctor import run
 
         return run(cfg)
+    from .platforms import current
+
     ok = True
+    platform_part = getattr(current(), "run_doctor", None)       # None: Linux, below
 
     def check(name, cond, hint=""):
         nonlocal ok
@@ -1052,6 +1184,119 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
 
     print(f"OpenDive {__version__} doctor")
     check("Python >= 3.10", sys.version_info >= (3, 10), "install python3.10+")
+    if platform_part is not None:
+        platform_part(cfg, check, info)
+    else:
+        _doctor_linux_desktop(cfg, check, info, fix)
+    if cfg.provider == "gemini":
+        check("Gemini API key configured", bool(cfg.gemini_api_key), "export GEMINI_API_KEY=... or `opendive settings`")
+    elif cfg.provider != "openai":
+        from .platforms.windows.app import doctor_provider
+
+        doctor_provider(cfg, check, info)
+    else:
+        check("API key configured", bool(cfg.api_key), f"set it with `opendive settings` or edit {config_path()}")
+    modules = [("mss", "pip install mss"), ("aiortc", "pip install aiortc"), ("av", "pip install av"),
+               ("openai", "pip install -U openai"),
+               ("sounddevice", "pip install sounddevice" + ("" if platform_part else "; sudo apt install libportaudio2"))]
+    if platform_part is None:
+        modules = [("gi", "sudo apt install python3-gi gir1.2-gtk-3.0 (and create the venv with --system-site-packages)"),
+                   ("cairo", "sudo apt install python3-gi-cairo"), ("Xlib", "pip install python-xlib")] + modules
+    else:
+        modules += [("comtypes", "pip install comtypes"), ("PySide6", "pip install PySide6-Essentials")]
+    for mod, hint in modules:
+        try:
+            __import__(mod)
+            check(f"python module {mod}", True)
+        except Exception:
+            check(f"python module {mod}", False, hint)
+    # ---- v0.2 optional pieces (missing ones degrade gracefully)
+    from . import skin
+    from .grounding import cv2_module, ocr_available
+
+    check("skia-python (overlay renderer)", skin.available(),
+          "pip install skia-python" + ("" if platform_part else " (needs libegl1); basic cairo overlay is used meanwhile")
+          + f" ({skin.unavailable_reason()[:80]})")
+    if skin.available():
+        tf = skin.typeface("medium")
+        info("overlay font", tf.getFamilyName())
+        emoji = skin._fallback_for(0x1F600, "bold")
+        info("emoji font", emoji.getFamilyName() if emoji else "none (sudo apt install fonts-noto-color-emoji)")
+    check("OpenCV (icon/button detection)", cv2_module() is not None, "pip install opencv-python-headless")
+    if platform_part is not None:
+        info("text recognition (tesseract, optional)", "found" if ocr_available() else
+             "not installed; button positions come from UI Automation (winget install UB-Mannheim.TesseractOCR)")
+    else:
+        check("tesseract OCR (text marks)", ocr_available(), "sudo apt install tesseract-ocr && pip install pytesseract")
+    info("grounding", ", ".join(f"{m}: {grounding_mode(cfg, m)}" for m in cfg.models))
+    if platform_part is None:
+        _doctor_linux_input(cfg, check, info)
+    elif cfg.provider in ("openai", "gemini"):
+        info("provider", cfg.provider + (f" (actions: {cfg.gemini_action_model}, live: {cfg.gemini_live_model})"
+                                         if cfg.provider == "gemini" else f" (actions: {cfg.action_model}, live: {cfg.live_model})"))
+    for w in getattr(cfg, "load_warnings", []):
+        check(f"config: {w}", False, f"fix it in {config_path()} or with `opendive settings`")
+    if cfg.video_fps > 6 or cfg.capture_fps > 8:
+        info("CPU tip", f"video_fps = {cfg.video_fps}, capture_fps = {cfg.capture_fps} in config.toml (v0.2 defaults); "
+             "v0.3 defaults are 5 / 8 and use less CPU (Settings -> Speed & Accuracy -> Use low-CPU defaults)")
+    try:
+        import openai
+
+        check("openai SDK has Live support", hasattr(openai.OpenAI(api_key="x"), "live"),
+              "pip install -U openai (raw HTTP fallback is used otherwise)")
+    except Exception:
+        pass
+    if cfg.provider == "gemini" and cfg.gemini_api_key:
+        try:
+            from .gemini import make_client
+
+            gc = make_client(cfg.gemini_api_key)
+            for m in dict.fromkeys([cfg.gemini_live_model, cfg.gemini_action_model]):
+                try:
+                    gc.models.get(model=m)
+                    check(f"Gemini model access: {m}", True)
+                except Exception as e:
+                    check(f"Gemini model access: {m}", False, str(e)[:120])
+        except ImportError:
+            check("google-genai SDK", False, ".venv/bin/pip install google-genai")
+    if cfg.provider == "openai" and cfg.api_key:
+        try:
+            from openai import OpenAI
+
+            c = OpenAI(api_key=cfg.api_key, base_url=cfg.base_url)
+            for m in dict.fromkeys([cfg.live_model, cfg.action_model, *cfg.models]):
+                try:
+                    c.models.retrieve(m)
+                    check(f"model access: {m}", True)
+                except Exception as e:
+                    check(f"model access: {m}", False, str(e)[:120])
+            from .livews import check_connection
+
+            check_connection(cfg, check, info)
+        except Exception as e:
+            check("OpenAI API reachable", False, str(e)[:120])
+    for m in cfg.models:
+        p = _cal_path_for(m)
+        legacy_ok = False
+        if not p.exists() and calibration_path().exists():
+            from .geometry import Calibration
+
+            lc = Calibration.load(calibration_path())
+            legacy_ok = lc is not None and lc.model in ("", m)
+        if platform_part is not None:
+            info(f"click calibration for {m}", "done" if p.exists() or legacy_ok else "not needed (optional, tray menu)")
+            continue
+        check(f"calibration for {m}", p.exists() or legacy_ok,
+              f"runs automatically the first time you use it, or: opendive calibrate --action-model {m}")
+    if overlay_test:
+        res = overlay_selftest()
+        check(f"overlay animates ({res.get('fps', 0):.0f} fps, driver: {res.get('mode')}, renderer: {res.get('renderer')})",
+              res.get("fps", 0) >= 20, res.get("error") or "the overlay is not redrawing: see the log above")
+    print("All good." if ok else "Some checks failed (see hints).")
+    return 0 if ok else 1
+
+
+def _doctor_linux_desktop(cfg: Config, check, info, fix: bool) -> None:
     from .platforms.linux.wayland import doctor_lines, is_wayland
 
     st = os.environ.get("XDG_SESSION_TYPE", "")
@@ -1089,33 +1334,9 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
                   "xembed": "classic system tray (XFCE Status Tray / Notification Area) -> Gtk.StatusIcon",
                   "none": "no tray found (add the Status Tray Plugin to your panel; everything is also on the pill "
                           "right-click menu and hotkeys)"}.get(di.tray, di.tray or "?"))
-    if cfg.provider == "gemini":
-        check("Gemini API key configured", bool(cfg.gemini_api_key), "export GEMINI_API_KEY=... or `opendive settings`")
-    else:
-        check("API key configured", bool(cfg.api_key), f"export OPENAI_API_KEY=... or edit {config_path()}")
-    for mod, hint in (("gi", "sudo apt install python3-gi gir1.2-gtk-3.0 (and create the venv with --system-site-packages)"),
-                      ("cairo", "sudo apt install python3-gi-cairo"), ("Xlib", "pip install python-xlib"),
-                      ("mss", "pip install mss"), ("aiortc", "pip install aiortc"), ("av", "pip install av"),
-                      ("openai", "pip install -U openai"), ("sounddevice", "pip install sounddevice; sudo apt install libportaudio2")):
-        try:
-            __import__(mod)
-            check(f"python module {mod}", True)
-        except Exception:
-            check(f"python module {mod}", False, hint)
-    # ---- v0.2 optional pieces (missing ones degrade gracefully)
-    from . import skin
-    from .grounding import cv2_module, ocr_available
 
-    check("skia-python (premium overlay renderer)", skin.available(),
-          f"pip install skia-python (needs libegl1); basic cairo overlay is used meanwhile ({skin.unavailable_reason()[:80]})")
-    if skin.available():
-        tf = skin.typeface("medium")
-        info("overlay font", tf.getFamilyName())
-        emoji = skin._fallback_for(0x1F600, "bold")
-        info("emoji font", emoji.getFamilyName() if emoji else "none (sudo apt install fonts-noto-color-emoji)")
-    check("OpenCV (icon/button detection)", cv2_module() is not None, "pip install opencv-python-headless")
-    check("tesseract OCR (text marks)", ocr_available(), "sudo apt install tesseract-ocr && pip install pytesseract")
-    info("grounding", ", ".join(f"{m}: {grounding_mode(cfg, m)}" for m in cfg.models))
+
+def _doctor_linux_input(cfg: Config, check, info) -> None:
     try:
         from Xlib import display
 
@@ -1153,64 +1374,14 @@ def doctor(cfg: Config, fix: bool = False, overlay_test: bool = False) -> int:
                 check("own cursor (MPX second pointer)", True)
             except Exception as e:
                 check("own cursor (MPX second pointer)", False, f"{str(e)[:100]} -> snap-back mode is used instead")
-    for w in getattr(cfg, "load_warnings", []):
-        check(f"config: {w}", False, f"fix it in {config_path()} or with `opendive settings`")
-    if cfg.video_fps > 6 or cfg.capture_fps > 8:
-        info("CPU tip", f"video_fps = {cfg.video_fps}, capture_fps = {cfg.capture_fps} in config.toml (v0.2 defaults); "
-             "v0.3 defaults are 5 / 8 and use less CPU (Settings -> Speed & Accuracy -> Use low-CPU defaults)")
-    try:
-        import openai
-
-        check("openai SDK has Live support", hasattr(openai.OpenAI(api_key="x"), "live"),
-              "pip install -U openai (raw HTTP fallback is used otherwise)")
-    except Exception:
-        pass
-    if cfg.provider == "gemini" and cfg.gemini_api_key:
-        try:
-            from .gemini import make_client
-
-            gc = make_client(cfg.gemini_api_key)
-            for m in dict.fromkeys([cfg.gemini_live_model, cfg.gemini_action_model]):
-                try:
-                    gc.models.get(model=m)
-                    check(f"Gemini model access: {m}", True)
-                except Exception as e:
-                    check(f"Gemini model access: {m}", False, str(e)[:120])
-        except ImportError:
-            check("google-genai SDK", False, ".venv/bin/pip install google-genai")
-    if cfg.provider == "openai" and cfg.api_key:
-        try:
-            from openai import OpenAI
-
-            c = OpenAI(api_key=cfg.api_key, base_url=cfg.base_url)
-            for m in dict.fromkeys([cfg.live_model, cfg.action_model, *cfg.models]):
-                try:
-                    c.models.retrieve(m)
-                    check(f"model access: {m}", True)
-                except Exception as e:
-                    check(f"model access: {m}", False, str(e)[:120])
-        except Exception as e:
-            check("OpenAI API reachable", False, str(e)[:120])
-    for m in cfg.models:
-        p = _cal_path_for(m)
-        legacy_ok = False
-        if not p.exists() and calibration_path().exists():
-            from .geometry import Calibration
-
-            lc = Calibration.load(calibration_path())
-            legacy_ok = lc is not None and lc.model in ("", m)
-        check(f"calibration for {m}", p.exists() or legacy_ok,
-              f"runs automatically the first time you use it, or: opendive calibrate --action-model {m}")
-    if overlay_test:
-        res = overlay_selftest()
-        check(f"overlay animates ({res.get('fps', 0):.0f} fps, driver: {res.get('mode')}, renderer: {res.get('renderer')})",
-              res.get("fps", 0) >= 20, res.get("error") or "the overlay is not redrawing: see the log above")
-    print("All good." if ok else "Some checks failed (see hints).")
-    return 0 if ok else 1
 
 
 def overlay_selftest(seconds: float = 3.0) -> dict:
     """Show the overlay for a few seconds and measure how many frames it really paints."""
+    from .platforms import platform_name
+
+    if platform_name() == "windows":
+        return _overlay_selftest_windows(seconds)
     try:
         import gi
 
@@ -1239,10 +1410,31 @@ def overlay_selftest(seconds: float = 3.0) -> dict:
         return {"fps": 0, "mode": "?", "renderer": "?", "error": str(e)[:160]}
 
 
+def _overlay_selftest_windows(seconds: float) -> dict:
+    try:
+        from .platforms.windows.overlay import WindowsOverlay, WindowsOverlayUi
+
+        o = WindowsOverlay()
+        ui = WindowsOverlayUi(o)
+        ui.set_status(bus.THINKING)
+        ui.toast("OpenDive overlay test")
+        o.loop.later(seconds, o.loop.quit)
+        o.loop.run()
+        res = {"fps": o.stats["draws"] / max(0.5, seconds - 0.5), "mode": o.stats["mode"], "renderer": "skia"}
+        o.close()
+        return res
+    except Exception as e:
+        return {"fps": 0, "mode": "?", "renderer": "?", "error": str(e)[:160]}
+
+
 # --------------------------------------------------------------------------- CLI
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="opendive", description="OpenDive - voice/text computer use for Ubuntu X11 and macOS")
+    from .platforms import current
+
+    plat = current()
+    getattr(plat, "prepare_process", lambda: None)()
+    ap = argparse.ArgumentParser(prog="opendive", description="OpenDive - voice/text computer use for Windows, Ubuntu and macOS")
     ap.add_argument("command", nargs="?", default="run",
                     choices=["run", "calibrate", "doctor", "icon", "init-config", "version", "preview", "settings",
                              "migrate-config", "cleanup", "ctl"])
@@ -1256,6 +1448,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--overlay", action="store_true", help="doctor: open the overlay for 3 s and measure its frame rate")
     ap.add_argument("--cpu", action="store_true", help="doctor: measure CPU use over 10 s")
     ap.add_argument("--onboarding", action="store_true", help="settings: start with the first-run setup")
+    ap.add_argument("--background", action="store_true", help="Windows: start quietly in the tray, listen on the shortcut")
     ap.add_argument("--ask", default="", metavar="REQUEST", help="run this request right after starting (macOS app)")
     ap.add_argument("--debug", action="store_true")
     args = ap.parse_args(argv)
@@ -1269,6 +1462,7 @@ def main(argv: list[str] | None = None) -> int:
         cfg.action_model = args.action_model
     cfg.debug = args.debug
 
+    gui = getattr(plat, "run_gui", None)          # None: Linux, whose GTK app loop lives in this file
     if args.command == "version":
         print(__version__)
         return 0
@@ -1282,6 +1476,9 @@ def main(argv: list[str] | None = None) -> int:
             print(p)
         return 0
     if args.command == "doctor":
+        if args.cpu and gui is not None:
+            print("`--cpu` reads /proc and is Linux only; on Windows look at pythonw.exe in Task Manager.")
+            return 0
         if args.cpu:
             from .cpu import cpu_report
 
@@ -1314,8 +1511,9 @@ def main(argv: list[str] | None = None) -> int:
 
         return run_mac(cfg, setup_only=True, replay=args.onboarding)
     if args.command == "settings":
-        from .settings_app import run_settings
-
+        run_settings = getattr(plat, "run_settings", None)
+        if run_settings is None:
+            from .settings_app import run_settings
         return run_settings(onboarding=args.onboarding)
     if args.command == "preview":
         from .preview import render_previews
@@ -1340,6 +1538,8 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as e:
                 print(f"(settings previews skipped: {e})", file=sys.stderr)
         return 0
+    if gui is not None and not args.console:
+        return _run_platform_gui(plat, gui, cfg, args)
     if host.IS_MAC and not args.console:                 # shows its own setup window when something is missing
         from .platforms.macos.app import run_gui as run_mac
 
@@ -1363,7 +1563,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No OpenAI API key. export OPENAI_API_KEY=sk-..., run `opendive settings`, or edit {config_path()}",
               file=sys.stderr)
         return 2
-    if not host.IS_MAC and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    if gui is None and not host.IS_MAC and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         print("No desktop session found (DISPLAY / WAYLAND_DISPLAY unset).", file=sys.stderr)
         return 2
     from .platforms.linux.wayland import wants_xwayland_overlay
@@ -1380,6 +1580,23 @@ def main(argv: list[str] | None = None) -> int:
         print("PyGObject (python3-gi) not found; falling back to console text mode.", file=sys.stderr)
         return run_console(cfg, True, args.dry_run)
     return run_gui(cfg, args.text, args.dry_run, calibrate_only=args.command == "calibrate")
+
+
+def _run_platform_gui(plat, gui, cfg: Config, args) -> int:
+    """Platforms with their own app module (Windows): one instance, first-run setup, then the overlay."""
+    from .platforms.windows.process import acquire_single_instance
+
+    if not acquire_single_instance():
+        print("OpenDive is already running (look for the orb next to the clock).", file=sys.stderr)
+        return 0
+    ready = plat.ensure_setup(cfg)
+    if ready is None:
+        print("Setup was closed before it was finished. Start OpenDive again whenever you like.", file=sys.stderr)
+        return 0
+    if ready is not cfg:                          # re-apply the command line on top of the new settings
+        ready.speed = args.speed or ready.speed
+        ready.action_model = args.action_model or ready.action_model
+    return gui(ready, args.text, args.dry_run, calibrate_only=args.command == "calibrate", background=args.background)
 
 
 if __name__ == "__main__":

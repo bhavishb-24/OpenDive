@@ -1,5 +1,91 @@
 # Changelog
 
+## Unreleased
+
+### Windows 10 / 11
+- **More AI companies**: Claude, Grok, Mistral, Groq, DeepSeek, OpenRouter, Ollama (on your PC, free) and any server that speaks
+  OpenAI's format. Window → AI, or in the first setup: choose one, paste its key, Check. The check shows the model a small picture, so a
+  model that cannot see the screen or use tools is noticed there and not in the middle of a task. They get everything that works
+  without clicking too (files, web pages, connected apps, routines, ...).
+- These companies cannot listen. If there is also an OpenAI or Gemini key, that one holds the conversation and passes your requests
+  on; with a Groq or Mistral key you press, speak, and it is written down. Window → AI → "Who understands your voice".
+- **Languages**: Window → Voice → "Languages I speak" takes several of about 70, and you can mix them. OpenDive answers in the
+  language of your request, or always in one you choose, on the screen and aloud. Yes, no and stop are understood in about 40. Replies are
+  read by a Windows voice of that language, else by OpenAI if there is a key. Instant commands and the window itself are in English.
+- Before a message is sent, Claude and the others show it and wait for a yes.
+- Everything of 0.5 also on Windows: the live plan, replies that sound human, searching inside Spotify, and the shared daily limit
+  (off until you set one; `daily_limit_usd` from an older download still counts).
+- **Watch me** (its own page in the window, or say "watch me"): do a task once, later say "do" and its name. Passwords, private
+  apps and OpenDive's own windows are left out. Esc Esc or "Done" in the text box ends a recording.
+- The text box (Ctrl+Alt+Space) offers recent requests and learned tasks. Window → Privacy clears the list.
+- "Switch to Slack" works for every installed app.
+- **More that is instant**, without the model: timers and reminders ("set a timer for 10 minutes"), "close Spotify", "put Chrome on the
+  left and Slack on the right", "turn on dark mode", brightness, folders, settings pages, screenshots, the time, the battery, and
+  typing into the text field that is active. "Pause" no longer starts the music when nothing plays. These work even when the daily limit is used up.
+- **What to say**: a page in the window with examples to try.
+- New port in `opendive/platforms/windows`: screen capture, mouse and keyboard, overlay, tray menu, global shortcuts,
+  double-Esc, UI Automation, instant commands (installed apps, sites, windows, volume), installer, first-run setup
+  and settings window. Linux keeps its own code; `opendive/platforms` picks the right one.
+- Shortcuts on Windows: Ctrl+Shift+Space to talk, Ctrl+Alt+Space to type. If another app owns one, OpenDive takes a
+  free one and says so.
+- OpenDive opens with a window: what it is doing, Start / Stop, a box to type requests, recent activity, session cost,
+  the settings and Quit. It listens only after you press Start or the shortcut. The window minimizes while OpenDive works.
+- Closing the window quits OpenDive (Settings → General → "Keep running when I close the window" changes that). "Quit
+  OpenDive" is also in the menu of the orb and of the tray icon, and can be said or typed.
+- One mouse for two: while OpenDive works, your pointer is hidden and only its own cursor is visible; afterwards yours is
+  back where you left it. Move the mouse and you have it at once: OpenDive waits, and stops if you keep it.
+  `cursor_mode = "shared"` leaves the pointer visible.
+- The pointer no longer flickers: screenshots use the copy mode that does not touch it, and the overlay is only raised
+  when another window covers it.
+- **Connected apps** (window → Apps): Notion, Todoist, Linear, GitHub, Zapier (Gmail, Google Calendar, Slack, ...) or any
+  MCP address. Sign in once in the browser; OpenDive then works in the app directly instead of clicking. It asks yes or no
+  before it changes something there (can be switched off per app). Sign-ins are stored encrypted on the PC.
+- **Routines** ("when I say start work, open Outlook and Slack"): run by name, or by themselves at a time of day.
+  **Reminders** ("remind me in 20 minutes to ...", also "in ten minutes, open ..."). Both work while OpenDive is running.
+- **Private apps** (window → Privacy): their windows are blacked out in every picture before it leaves the PC. Password
+  managers are on the list from the start.
+- Finds and opens your files by name; "pause the music", "next song" and "lock my PC" are instant.
+- Starting OpenDive while an older copy runs, also one from another folder, now replaces that copy; before, the old one
+  answered and started listening without a window. The installer stops every copy and corrects taskbar pins and "Start with
+  Windows". The window shows its version, and if it cannot open, OpenDive tries again and then says why.
+- **Cost** (window → Cost): "Balanced" (the default on Windows) leaves out the live video, ends a voice session after two
+  quiet minutes, and lets Luna answer questions and work with tools while the chosen model clicks. "Lowest cost" replaces
+  the live conversation by press, speak, done (`gpt-transcribe`) and starts every task on Luna. "Best quality" is as before.
+  Today's and this month's estimate, and an optional daily limit.
+- Works without clicking: reads PDF, Word, Excel, PowerPoint and text files, writes new documents, reads web pages, looks things
+  up on the web, uses the clipboard, arranges windows, opens Windows settings pages. A PowerShell command is shown in full and
+  runs only after a click on Yes. "Remember that ..." keeps a note (window → Privacy).
+- **New app icon** that is visible on every wallpaper and drawn for each size. Shortcuts keep it when the program folder moves,
+  are repaired at start, and OpenDive can be pinned to the taskbar.
+- **Dark mode** for the window, like Windows or chosen under General.
+- **Hears better.** The microphone uses the voice mode of Windows (its noise and echo filters), a quiet one is turned up, and
+  "Lowest cost" cuts silence and filters the recording properly. OpenAI is told the languages set up in Windows and names you
+  are likely to say. Window → Voice: language, how long you may pause, your own list of names, and a Test that shows what was
+  understood. "Open whats app" and "open excell" find the right app.
+- More connected apps: Canva, Airtable, Granola, Stripe, Wix, monday.com.
+- Typing a request while OpenDive is paused no longer opens the microphone or a voice session.
+- `.github/workflows/tests.yml` runs the tests on Ubuntu and on Windows.
+
+### All platforms
+- "Remind me at five to call Mom and send the report" and other requests about later stay one request: the early start no
+  longer runs the second half at once.
+- Speech recorded during a short hang of the program is kept (5 s instead of 1 s).
+- Optional platform function `open_microphone`; `FastExecutor._host_op` also serves Windows.
+- `cost_mode` (`best`, `balanced`, `saver`), `live_video` and `live_end_idle_s` in config.toml; unset, nothing changes on Linux.
+- Typed follow-ups ("now make it shorter") know the last requests.
+- `ActionEngine.toolbox`: an optional hook with which a platform offers the model more tools.
+- The first-run setup now opens after a fresh install: the `sk-...` placeholder in the sample config counted as a key.
+- Networks that block WebRTC (many VPNs, offices, firewalls): the voice session now continues over a WebSocket
+  instead of failing with "GPT-Live did not send session.started within 20 s". No live video on that route; actions
+  still see the screen. It has no cheap standby, so a session nobody uses ends after 3 minutes. `live_transport` in
+  config.toml: `auto`, `webrtc` or `websocket`.
+- A missing credit, a wrong key or a lost connection is now named instead of a timeout; `opendive doctor` tests
+  credits, a real voice session and the direct link.
+- What the microphone recorded while connecting is dropped, so speech no longer lags behind.
+- The cost pill no longer covers the Yes / No buttons of a question.
+- Config files are always read and written as UTF-8.
+- `make_capture_backend` may return the same array for an unchanged screen; such frames are neither analysed nor
+  converted for the video again (`Frame.content_id`).
 ## 0.5.1 — 2026-12-24
 
 Faster with Gemini's quick models, with the same checks on where it clicks, and many everyday requests that need no model.

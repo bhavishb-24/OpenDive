@@ -304,6 +304,10 @@ def make_cursor_backend(mode: str = "auto", fallback_apps: list | None = None, w
         from .platforms import macos
 
         return macos.make_cursor_backend(mode)
+    if host.IS_WINDOWS:
+        from .platforms import windows
+
+        return windows.make_cursor_backend(mode, fallback_apps)
     from .platforms.linux.wayland import is_wayland
 
     if is_wayland():

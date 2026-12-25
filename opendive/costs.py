@@ -31,6 +31,7 @@ class CostMeter:
         self.cached_tokens = 0
         self.output_tokens = 0
         self.cache_write_tokens = 0
+        self.extra_usd = 0.0                # priced per call or minute: transcription, web search
         self._frozen_backend = 0.0          # USD of tokens billed at earlier (model) prices
         self._tok_base = (0, 0, 0, 0)       # token counters when the current prices took effect
 
@@ -43,6 +44,12 @@ class CostMeter:
         if provider == "gemini":
             pin, pout = getattr(cfg, "price_gemini_in_per_m", 0.0), getattr(cfg, "price_gemini_out_per_m", 0.0)
             return cls(0.0, 0.0, 0.0, pin, pin, pout, 1.0, unpriced=not (pin or pout))
+        if provider != "openai":                       # Windows: another company clicks, OpenAI may still do the talking
+            from .platforms.windows.voices import live_prices
+            from .platforms.windows.providers import prices
+
+            p = prices(cfg)
+            return cls(*live_prices(cfg), *(p or (0.0, 0.0, 0.0)), 1.0, unpriced=p is None)
         pin, pcached, pout = action_prices(cfg)
         return cls(cfg.price_live_audio_per_min, cfg.price_live_video_per_min, cfg.price_live_standby_per_min,
                    pin, pcached, pout, 2.0 if cfg.fast_service_tier else 1.0)
@@ -76,6 +83,10 @@ class CostMeter:
             if paused is not None:
                 self.live_paused = float(paused)
 
+    def add_extra(self, usd: float) -> None:
+        with self._lock:
+            self.extra_usd += usd
+
     def video_on(self, on: bool) -> None:
         with self._lock:
             now = time.monotonic()
@@ -106,11 +117,11 @@ class CostMeter:
             else:
                 live = self.live_seconds / 60.0 * self.audio_per_min
             vid = self.video_seconds + ((time.monotonic() - self._video_since) if self._video_since else 0.0)
-            return backend + live + vid / 60.0 * self.video_per_min
+            return backend + live + vid / 60.0 * self.video_per_min + self.extra_usd
 
     def label(self) -> str:
         if self.unpriced:
             with self._lock:
                 tok = self.input_tokens + self.output_tokens
-            return f"Session · {tok / 1000:.1f}k tokens"
+            return f"Session · {tok / 1000:.1f}k tokens" + (f" + ${self.usd:.2f} for the voice" if not self.in_per_m and self.usd >= 0.005 else "")
         return f"Session cost · ${self.usd:.2f}"

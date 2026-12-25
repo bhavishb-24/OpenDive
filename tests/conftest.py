@@ -72,6 +72,11 @@ def gradient_frame(w=1920, h=1080, seed=0):
 def linux_host(request, monkeypatch):
     """The shared tests describe Linux behaviour (ctrl shortcuts, xdg-open) wherever they run."""
     monkeypatch.setattr(host, "IS_MAC", "mac_host" in request.fixturenames)
+    if not request.module.__name__.startswith("test_windows"):
+        from opendive import fastpath, intents
+
+        monkeypatch.setattr(host, "IS_WINDOWS", False)
+        monkeypatch.setattr(intents, "parse_fast", fastpath.parse_fast)       # not the one of the platform the tests run on
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
 # opendive
 
-**talk to your computer and it does the thing.** opendive hears you live, sees your screen, and clicks, types and opens stuff for you. free, open source, for mac and linux.
+**talk to your computer and it does the thing.** opendive hears you live, sees your screen, and clicks, types and opens stuff for you. free, open source, for mac, windows and linux.
 
 [![tests](https://github.com/bhavishb-24/OpenDive/actions/workflows/tests.yml/badge.svg)](https://github.com/bhavishb-24/OpenDive/actions/workflows/tests.yml)
 
@@ -35,6 +35,16 @@ cd OpenDive
 to update, run `git pull` and `./install-mac.sh` again. you keep your permissions this way. to remove it, run `./install-mac.sh --uninstall`. we haven't tried it on an intel mac yet.
 
 </details>
+
+## install on windows 10 or 11
+
+1. click the green **code** button above, then **download zip**, and unzip it into a folder you'll keep
+2. double click **install opendive.cmd**. if windows says it protected your pc, click **more info > run anyway**
+3. paste your openai key and click **start talking**
+
+the shortcuts there are `ctrl + shift + space` to talk and `ctrl + alt + space` to type. more in [docs/windows.md](docs/windows.md).
+
+## install on linux
 
 on ubuntu (x11 or wayland)? the steps are in [docs/linux.md](docs/linux.md).
 

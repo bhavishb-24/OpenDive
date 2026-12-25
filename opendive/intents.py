@@ -22,7 +22,8 @@ from typing import Any, Awaitable, Callable
 
 from . import host
 from .fastpath import _LEAD as _POLITE
-from .fastpath import FastAction, NeedsModel, normalize, parse_fast, tidy
+from .fastpath import FastAction, NeedsModel, normalize, tidy
+from .fastpath import parse_here as parse_fast
 
 log = logging.getLogger("opendive.intents")
 
@@ -43,6 +44,14 @@ _DELIM = re.compile(r"\s*(?:[,;]|\.(?=\s|$)|!|\?)\s*|\s+(?:and then|and also|the
                     r"\s+" + _FILLER + r"\b[\s,.]*|\s+(?=(?:no wait|no no|actually|i mean|scratch that|sorry|instead)\b)", re.I)
 _ONLY_FILLER = re.compile(r"^(?:[\s,.;!?]|" + _FILLER + r"\b|and\b|then\b|so\b)*$", re.I)
 _LEADING_JOIN = re.compile(r"^(?:[\s,.;!?]|" + _FILLER + r"\b|and then\b|and also\b|then\b|after that\b|and\b|so\b|also\b)+", re.I)
+
+# "remind me in ten minutes to call Mom and send the report": what follows is content, not something to do now
+WHOLE = re.compile(r"^(?:(?:hey|ok|okay|please|now|so|also|can you|could you|opendive)[\s,]+)*(?:"
+                   r"remind me\b|set (?:an?|the|my) (?:\w+ )?(?:reminder|timer|alarm)\b|when(?:ever)? i say\b|"
+                   r"(?:every|each) (?:day|morning|noon|afternoon|evening|night|week|weekday|monday|tuesday|wednesday|thursday|"
+                   r"friday|saturday|sunday)\b|in (?:an?|half an|\d+|[a-z]+(?:[ -][a-z]+)?) (?:second|minute|hour)s?\b|"
+                   r"at (?:\d|noon\b|midnight\b|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b)|"
+                   r"tomorrow\b|tonight\b|(?:save|create|make|add|edit|change) (?:an?|this|that|the|my) (?:\w+ )?routine\b)", re.I)
 
 
 # everything after these is the user's own words: "text mom sorry i'm late and send my love" is one message, not three jobs
@@ -87,6 +96,8 @@ def split_clauses(text: str, final: bool = False) -> list[Clause]:
             break
         rest = text[m.end():]
         head = text[start:m.start()]
+        if WHOLE.match(text[start:].lstrip(" ,")):
+            break
         if not head.strip() or _ONLY_FILLER.match(head):
             start = m.end()
             pos = m.end()

@@ -273,7 +273,8 @@ def test_migrate_config_adds_keys_and_keeps_everything(tmp_path):
     assert "early_start" not in added and "provider" in added and "cursor_mode" in added
     assert '# my notes' in text and 'api_key = "sk-mine"' in text and "video_fps = 8   # I like 8" in text
     assert "early_start = false" in text
-    assert (os.stat(p).st_mode & 0o777) == 0o600
+    if os.name == "posix":
+        assert (os.stat(p).st_mode & 0o777) == 0o600
     assert migrate_config(p) == []                  # idempotent
     c = load_config(p, env={})
     assert c.api_key == "sk-mine" and c.video_fps == 8 and c.early_start is False

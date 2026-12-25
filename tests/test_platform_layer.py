@@ -1,5 +1,8 @@
+import inspect
+
 import pytest
 
+from opendive.platforms.base import OPTIONAL
 from opendive.platforms import PlatformNotReady, REQUIRED, load, missing, platform_name
 
 
@@ -17,12 +20,14 @@ def test_linux_is_complete():
     assert callable(mod.make_capture_backend) and callable(mod.open_target)
 
 
-@pytest.mark.parametrize("name", ["windows"])
-def test_ports_expose_contract_and_fail_clearly(name):
-    mod = load(name)
+@pytest.mark.parametrize("name", ["linux", "macos", "windows"])
+def test_media_can_make_the_encoder(name):
+    inspect.signature(load(name).make_video_encoder).bind("auto", 640, 360, 10, device="")
+
+
+def test_windows_is_complete():
+    mod = load("windows")
     assert missing(mod) == []
-    with pytest.raises(PlatformNotReady):
-        mod.make_input_backend()
-    with pytest.raises(PlatformNotReady):
-        mod.OverlayHost()
+    assert callable(mod.open_target) and callable(mod.make_video_encoder)     # imports on every OS
+    assert set(mod._EXPORTS) - set(REQUIRED) <= set(OPTIONAL)
     assert len(REQUIRED) == 9

@@ -544,7 +544,7 @@ def test_palette_focus_lifecycle_gtk(tmp_path):
 
 # --------------------------------------------------------------------------- ctl socket
 
-@pytest.mark.skipif(__import__("sys").platform == "darwin", reason="Linux-only (Wayland / opendive ctl)")
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="Linux-only (Wayland / opendive ctl)")
 def test_ctl_roundtrip(tmp_path):
     from opendive.ctl import CtlServer, send
 

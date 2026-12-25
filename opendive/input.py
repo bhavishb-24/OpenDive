@@ -63,6 +63,17 @@ def scroll_clicks(scroll_x: int, scroll_y: int, px_per_click: int = 100) -> list
     return buttons
 
 
+def _dense_path(path: Sequence[tuple[int, int]], step: float = 40.0, max_points: int = 40) -> list[tuple[int, int]]:
+    """Points after path[0], with intermediate stops: drag and drop only starts after real pointer movement."""
+    total = sum(((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5 for a, b in zip(path, path[1:]))
+    step = max(step, total / max_points)
+    out: list[tuple[int, int]] = []
+    for a, b in zip(path, path[1:]):
+        n = max(1, int(((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5 / step))
+        out += [(int(round(a[0] + (b[0] - a[0]) * i / n)), int(round(a[1] + (b[1] - a[1]) * i / n))) for i in range(1, n + 1)]
+    return out
+
+
 class Cancelled(Exception):
     pass
 
@@ -259,6 +270,8 @@ class InputController:
         self.on_cursor = on_cursor
         self.on_action = on_action
         self.cancel_event = threading.Event()
+        if hasattr(self.b, "cancel_event"):
+            self.b.cancel_event = self.cancel_event
         self._held_keys: list[str] = []
         self._held_buttons: list[int] = []
         self._seed = 0
@@ -321,10 +334,15 @@ class InputController:
         """Glide only the drawn cursor, then act with the core pointer and put the user's pointer back."""
         self.glide_to(x, y, virtual=True)
         cpointer, cmove, cbutton = self._core_ops()
+        settle = float(getattr(self.b, "settle_s", 0.0))    # Windows apps read the pointer position asynchronously
         p0 = cpointer()
         try:
             cmove(x, y)
+            if settle:
+                time.sleep(settle)
             fn(cmove, cbutton)
+            if settle:
+                time.sleep(settle)
         finally:
             cmove(*p0)
 
@@ -425,7 +443,7 @@ class InputController:
                 self._held_buttons.append(1)
                 try:
                     time.sleep(0.04)
-                    for (px, py) in path[1:]:
+                    for (px, py) in (_dense_path(path) if getattr(self.b, "dense_drag", False) else path[1:]):
                         cmove(px, py)
                         if self.on_cursor:
                             self.on_cursor(px, py)
