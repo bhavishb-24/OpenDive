@@ -39,6 +39,14 @@ def label_of(role: str, subrole: str, title, desc, value, placeholder="") -> str
     return ""
 
 
+def _embeds_chromium(pid: int) -> bool:
+    from AppKit import NSRunningApplication
+
+    a = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    url = a.bundleURL() if a is not None else None
+    return url is not None and os.path.isdir(os.path.join(str(url.path()), "Contents/Frameworks/Chromium Embedded Framework.framework"))
+
+
 class MacAccessibilitySnapper:
     def __init__(self, budget_ms: float = 250.0):
         load_frameworks()
@@ -89,6 +97,40 @@ class MacAccessibilitySnapper:
         err, pid = self.A.AXUIElementGetPid(app, None)
         return (app, int(pid)) if err == 0 else None
 
+    def _wake(self, app, pid: int) -> None:
+        """Electron and Chromium only build their accessibility tree once someone asks for it, each in its own way."""
+        self._woken.add(pid)
+        self.A.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
+        if _embeds_chromium(pid):                             # Spotify
+            self.A.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
+
+    def buttons(self, pid: int, budget_ms: float = 900.0, max_nodes: int = 6000) -> list:
+        """[(full name, element)] of the buttons in an app's window, in reading order. Works when it is not in front too."""
+        if not self.available:
+            return []
+        app = self.A.AXUIElementCreateApplication(pid)
+        if pid not in self._woken:
+            self._wake(app, pid)
+        win = self._get(app, "AXFocusedWindow") or self._get(app, "AXMainWindow")
+        t_end, seen, out = time.monotonic() + budget_ms / 1000.0, 0, []
+        queue: deque = deque([win] if win is not None else [])
+        while queue and seen < max_nodes and time.monotonic() < t_end:
+            el = queue.popleft()
+            seen += 1
+            a = self._many(el)
+            if a.get("AXRole") == "AXButton":
+                name = a.get("AXTitle") or a.get("AXDescription")
+                box = self._frame(a)
+                if isinstance(name, str) and name.strip() and box:
+                    out.append((box[1], box[0], " ".join(name.split()), el))
+                continue
+            queue.extend(list(a.get("AXChildren") or [])[:400])
+        return [(n, el) for _, _, n, el in sorted(out, key=lambda b: b[:2])]
+
+    def press(self, el) -> bool:
+        """Press a button without moving the mouse."""
+        return self.A.AXUIElementPerformAction(el, "AXPress") == 0
+
     def window_rect(self):
         """Focused window as (x, y, w, h), for scrolling in the middle of it."""
         f = self.frontmost()
@@ -106,9 +148,7 @@ class MacAccessibilitySnapper:
             return []
         app, pid = f
         if pid not in self._woken:
-            # Electron / Chromium only build their accessibility tree once someone asks for it
-            self.A.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
-            self._woken.add(pid)
+            self._wake(app, pid)
         t_end = time.monotonic() + (self.budget_ms if budget_ms is None else budget_ms) / 1000.0
         win = self._get(app, "AXFocusedWindow") or self._get(app, "AXMainWindow")
         bar = self._get(app, "AXMenuBar")

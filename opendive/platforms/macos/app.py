@@ -256,6 +256,7 @@ class App(NSObject):
                         on_confirm=lambda ok: self.backend.confirm(ok), on_pill=self.open_text, menu=self._pill_menu)
         self.overlay, self.ui = ov, MacOverlayUi(ov)
         self.backend = Backend(cfg, self.ui, text_only=self.text_only, dry_run=self.dry_run).start()
+        self.backend.on_quit = lambda: AppHelper.callAfter(NSApplication.sharedApplication().terminate_, None)
         ov.annotations = self.backend.annotations
         fast = self.backend.runner.fast if self.backend.runner is not None else None
         if fast is not None:

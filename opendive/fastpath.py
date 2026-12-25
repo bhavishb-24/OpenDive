@@ -142,6 +142,37 @@ class FastAction:
         return f"FastAction({self.label!r}, {self.steps!r})"
 
 
+_DET = r"(?:some|any|a few|a couple(?: of)?|an?|one|random|more|other|another|me)"
+_SONG = r"(?:songs?|music|tracks?|tunes?|stuff)"
+_KIND = {"love", "sad", "happy", "slow", "party", "workout", "christmas", "study", "sleep", "dance", "gym", "chill", "relaxing"}
+_REAL_TITLE = re.compile(r"some (?:nights$|kind of|like it hot|people|velvet)|something from nothing|any (?:colou?r you like|way you want|man of mine)")
+
+
+def music_query(q: str) -> str:
+    """What to look for: "some drake" -> "drake", "any song by sabrina carpenter" -> "sabrina carpenter".
+
+    "" when any music will do ("some music", "any song")."""
+    q = q.strip()
+    if _REAL_TITLE.match(q):
+        return q
+    if re.fullmatch(rf"(?:(?:{_DET}|the|good|nice) )*(?:{_SONG}|something|anything|whatever)(?: on shuffle)?", q):
+        return ""
+    m = re.fullmatch(rf"(?:{_DET} )*(?:(?:good|nice) )?(?:{_SONG}|something|anything) (?:by|from) (?P<x>.+)", q) or \
+        re.fullmatch(rf"(?:{_DET} )+{_SONG} of (?P<x>.+)", q)
+    if m:
+        return m["x"]
+    m = re.fullmatch(rf"(?:{_DET} )+(?P<x>.+?) (?P<s>{_SONG})", q)
+    if m:
+        return f"{m['x']} {m['s']}" if m["x"].split()[-1] in _KIND else m["x"]
+    m = re.fullmatch(r"(?:me )?(?:some|any)(?: more| good)? (?P<x>.+)", q)
+    return m["x"] if m else q
+
+
+def play_task(q: str) -> str:
+    return (f'Spotify shows the search results for "{q}". Play the first song in the list of songs by double-clicking '
+            "it. Finish once it is playing.")
+
+
 def _site(name: str):
     return SITES.get(name.strip().lower().removeprefix("the ").strip())
 
@@ -154,14 +185,18 @@ def search_in(name: str, q: str, play: bool = False, which: Callable[[str], str 
               web: bool = False, app_cmd: Callable[[str], list[str] | None] | None = None) -> FastAction | None:
     """Search inside a known app or site; the installed app wins over its website, unless `web`."""
     name, q = name.strip().lower().removeprefix("the ").strip(), q.strip()
+    if play or name == "spotify":
+        q = music_query(q) or (q if not play or name != "spotify" else "")
     label = f"Searching {name.title()} for {q}"
     links = host.IS_MAC and name in APP_SEARCH or (host.IS_WINDOWS or app_cmd) and name == "spotify"      # maps: is macOS only
     cmd = (app_cmd(name) if app_cmd else _app_cmd(name, which)) if links and not web else None
     if cmd:
-        follow = (f'Spotify shows the search results for "{q}". Play the first song in the list of songs by double-clicking '
-                  "it. Finish once it is playing.") if play else ""
-        return FastAction(label, "open", [("applink", (cmd[-1], APP_SEARCH[name].format(q=urllib.parse.quote(q, safe=""))))],
-                          True, follow, site=name, app=_app_name(cmd), open_ended=True)
+        link = (cmd[-1], APP_SEARCH[name].format(q=urllib.parse.quote(q, safe="")))
+        if play and host.IS_MAC and name == "spotify":           # the button can be pressed right away
+            steps = [("applink", link), ("spotify_play", (q, link))] if q else [("activate", name), ("spotify_play", ("", None))]
+            return FastAction(f"Playing {q or 'music'}", "open", steps, True, site=name, app=_app_name(cmd), open_ended=True)
+        return FastAction(label, "open", [("applink", link)], True, play_task(q) if play else "", site=name, app=_app_name(cmd),
+                          open_ended=True)
     s = _site(name)
     if not s or not s[1]:
         return None
@@ -245,9 +280,9 @@ def parse_fast(text: str, models: list | None = None, which: Callable[[str], str
     if not t or len(t.split()) > 9:
         return None
     # ---- search / play
-    m = re.fullmatch(r"(?:search|look up|find)(?: on)? (?P<site>[a-z .]+?) for (?P<q>.+)"
-                     r"|(?:search|look up|find)(?: for)? (?P<q2>.+?) (?:on|in) (?:the )?(?P<site2>[a-z .]+?)(?: app)?"
-                     r"|play (?P<q3>.+?) (?:on|in) (?:the )?(?P<site3>youtube|you tube|spotify)(?: app)?", t)
+    m = re.fullmatch(r"(?:search up|search|look up|find)(?: on)? (?P<site>[a-z .]+?) for (?P<q>.+)"
+                     r"|(?:search up|search|look up|find)(?: for)? (?P<q2>.+?) (?:on|in) (?:the )?(?P<site2>[a-z .]+?)(?: app)?"
+                     r"|(?:play|put on) (?P<q3>.+?) (?:on|in) (?:the )?(?P<site3>youtube|you tube|spotify)(?: app)?", t)
     if m:
         site = m.group("site") or m.group("site2") or m.group("site3")
         q = m.group("q") or m.group("q2") or m.group("q3")
@@ -256,7 +291,7 @@ def parse_fast(text: str, models: list | None = None, which: Callable[[str], str
             return fa
         if site and _app_cmd(site, which):                # "search for milk in notes": not a web search
             return None
-    m = re.fullmatch(r"(?:google|search for|search the web for|search google for) (?P<q>.+)", t)
+    m = re.fullmatch(r"(?:google|search up|search for|search the web for|search google for) (?P<q>.+)", t)
     if m and len(m.group("q").split()) <= 7:
         return FastAction(f"Searching for {m.group('q')}", "open",
                           [("url", "https://www.google.com/search?q=" + urllib.parse.quote_plus(m.group("q")))], True, open_ended=True)

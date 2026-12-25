@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 
-from ...fastpath import FastAction, NeedsModel
+from ...fastpath import FastAction, NeedsModel, music_query
 
 FOLDERS = {"downloads": "~/Downloads", "documents": "~/Documents", "desktop": "~/Desktop", "pictures": "~/Pictures",
            "movies": "~/Movies", "home": "~", "applications": "/Applications", "screenshots": "~/Desktop"}
@@ -44,8 +44,9 @@ def parse_mac(t: str, words: str) -> FastAction | None:
         return FastAction("Typed it", "key", [("type", m["x"].strip().strip('"“”'))], open_ended=True)
     if re.fullmatch(rf"(?:pause|stop){_WHAT}", t) and t != "stop" and not re.fullmatch(r"stop (?:it|this|that)", t):
         return FastAction("Paused", "media", [("media", "pause")])
-    if re.fullmatch(rf"(?:resume|unpause|keep playing|continue playing){_WHAT}|play(?: the)? music|play it again", t):
-        return FastAction("Playing", "media", [("media", "play")])
+    if re.fullmatch(rf"(?:resume|unpause|keep playing|continue playing){_WHAT}|play it again", t) or \
+            (m := re.fullmatch(r"(?:play|put on) (.+)", t)) and music_query(m[1]) == "":
+        return FastAction("Playing", "media", [("media", "play")], open_ended=True)      # "play some music | by drake"
     if re.fullmatch(r"(?:next|skip)(?: (?:the |this |to the next )?(?:song|track))|(?:play|go to) the next (?:song|track)", t):
         return FastAction("Next song", "media", [("media", "next")])
     if re.fullmatch(r"(?:(?:play |go to )?the )?(?:previous|last) (?:song|track)|(?:play|go to) the (?:previous|last) (?:song|track)", t):

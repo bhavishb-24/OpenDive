@@ -6,7 +6,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from ...fastpath import SITES, FastExecutor, NeedsModel
+from ...fastpath import SITES, FastExecutor, NeedsModel, play_task
 
 _DIRS = ("/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
          "~/Applications", "/System/Library/CoreServices/Applications")
@@ -153,6 +153,17 @@ class MacFastExecutor(FastExecutor):
         elif op == "applink":                            # a place inside an app, e.g. Spotify's search results
             self._popen(["open", "-a", *arg])
             wait_front(arg[0])
+        elif op == "spotify_play":                       # press play on the best result, no model needed
+            from .spotify import play
+
+            q, link = arg
+            stop = getattr(self.inp, "cancel_event", None)
+            try:
+                self._said = play(q, self.snapper, stopped=stop.is_set if stop is not None else lambda: False,
+                                  again=lambda: self._popen(["open", "-a", *link]) if link else None)
+            except NeedsModel as e:
+                e.task = play_task(q) if q else "Start playback in Spotify with its big play button. Finish once it is playing."
+                raise
         elif op == "volume":
             self._osa(volume_script(arg))
         elif op == "activate":

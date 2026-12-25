@@ -200,21 +200,25 @@ def contextual_fast(text: str, fa: FastAction | None, last_site: str, last_app: 
     """'open youtube ... and search for lofi' -> search YouTube, not Google. Same for 'open spotify and play drake'.
 
     After opening some other app, 'search for x' means inside that app, which only the model can do."""
-    from .fastpath import APP_SEARCH, BROWSERS, search_in
+    from .fastpath import APP_SEARCH, BROWSERS, _app_cmd, music_query, search_in
 
     if last_app and fa is not None and fa.steps[0][0] == "type":
         return None                                      # where it goes in that app (a new note?) needs a look
     if fa is not None and fa.site:                       # it names the place itself
         return fa
-    m = re.fullmatch(r"(?:and )?(?:(?P<play>play)|search|look up|find)(?: for)? (?P<q>.+?)(?: there| on it| in it)?",
+    m = re.fullmatch(r"(?:and )?(?:(?P<play>play|put on)|search up|search|look up|find)(?: for)? (?P<q>.+?)(?: there| on it| in it)?",
                      normalize(text))
     if not m:
         return fa
     play = bool(m.group("play"))
+    if fa is not None and fa.kind == "media" and not (last_app == "spotify" and music_query(m.group("q")) == ""):
+        return fa                                        # "play the next song" is not something to look for
     if last_site and (not play or last_site in ("youtube", "you tube", "spotify")):
         found = search_in(last_site, m.group("q"), play, web=not last_app)      # stay where it was opened
         if found is not None:
             return found
+    if host.IS_MAC and play and not last_site and re.search(r"\b(?:songs?|music|tracks?)\b", m.group("q")) and "video" not in m.group("q"):
+        return search_in("spotify", m.group("q"), True) or fa if _app_cmd("spotify") else fa      # clearly music
     if last_app and last_app not in BROWSERS and last_app not in APP_SEARCH and not normalize(text).startswith("google "):
         return None
     return fa
@@ -403,7 +407,7 @@ class IntentRunner:
             except NeedsModel as e:
                 log.info("not a quick one after all: %s", e)
                 it.status = "done"
-                self.queue.insert(0, Intent(it.text, None, it.early, it.group, context=it.context))
+                self.queue.insert(0, Intent(getattr(e, "task", "") or it.text, None, it.early, it.group, context=it.context))
             except Exception as e:
                 log.exception("intent failed: %s", it.text)
                 it.status, it.summary = "failed", f"Couldn't do that: {str(e)[:120]}"

@@ -91,6 +91,9 @@
 Faster with Gemini's quick models, with the same checks on where it clicks, and many everyday requests that need no model.
 
 ### Added (macOS)
+- **Music on macOS**: "play some drake" and "play any song by sabrina carpenter" look for the artist, not for those words. Spotify's own
+  play button is pressed, without the model or the mouse, and OpenDive checks that the music starts. "Put on" and "search up" work too.
+- "Quit OpenDive", said or typed, also works on macOS.
 - Instant: pause, next song, quit or close an app, open Downloads and other folders, open a settings page, screenshot, lock, dark
   mode, brightness, the time, date and battery, reopen a tab, and "type ..." when a text field has the keyboard.
 - Timers ("set a timer for 5 minutes") and reminders in Apple's Reminders ("remind me to call mom at 5").

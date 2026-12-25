@@ -21,7 +21,7 @@ _SYMBOLS = {
     "ApplicationServices": """
         AXIsProcessTrusted AXUIElementCopyAttributeValue AXUIElementCopyElementAtPosition
         AXUIElementCopyMultipleAttributeValues AXUIElementCreateApplication AXUIElementCreateSystemWide AXUIElementGetPid
-        AXUIElementSetAttributeValue AXUIElementSetMessagingTimeout AXValueCreate AXValueGetType AXValueGetTypeID
+        AXUIElementPerformAction AXUIElementSetAttributeValue AXUIElementSetMessagingTimeout AXValueCreate AXValueGetType AXValueGetTypeID
         AXValueGetValue CFGetTypeID kAXValueAXErrorType kAXValueCGPointType kAXValueCGSizeType""",
     "ScreenCaptureKit": "SCContentFilter SCScreenshotManager SCShareableContent SCStreamConfiguration",
     "Vision": "VNImageRequestHandler VNRecognizeTextRequest VNRequestTextRecognitionLevelAccurate",
