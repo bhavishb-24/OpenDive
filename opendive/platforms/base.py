@@ -49,7 +49,7 @@ REQUIRED = (
     "make_cursor_backend",    # (mode, fallback_apps) -> InputBackend with OpenDive's own cursor / snap-back
     "AccessibilitySnapper",   # class implementing Accessibility (AT-SPI / UI Automation / AXUIElement)
     "HotkeyManager",          # class implementing Hotkeys (global shortcut + double-Esc stop)
-    "make_video_encoder",     # (mode, w, h, fps) -> H.264 encoder (hardware first, software fallback)
+    "make_video_encoder",     # (mode, w, h, fps, device=...) -> H.264 encoder (hardware first, software fallback)
     "open_target",            # (url_or_app: str) -> None : fast-path launcher (xdg-open / start / open)
     "detect_desktop",         # () -> info used by `opendive doctor`
     "OverlayHost",            # always-on-top, click-through, non-focus-stealing window the skia overlay draws into

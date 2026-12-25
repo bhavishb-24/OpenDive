@@ -38,6 +38,7 @@ jobs:
       - run: python -m pip install -e ".[all,test]"
       - run: python -m pytest -q --ignore=tests/test_v02_desktop_gtk.py
       - name: the installer works
+        if: success() || failure()                 # also when a test failed: one run shows everything
         shell: powershell
         run: |
           .\install.ps1 -NoLaunch

@@ -1,4 +1,5 @@
 """v0.4 Wayland: session selection logic and portal message handling with a fake portal (no D-Bus needed)."""
+import os
 import pytest
 
 from opendive.platforms.linux import portal as P
@@ -140,7 +141,9 @@ def test_remote_desktop_flow_and_restore_token(tmp_path):
     sel_dev = fake.calls[1][2][1]
     assert sel_dev["types"] == 3 and sel_dev["persist_mode"] == 2 and "restore_token" not in sel_dev
     assert s.pipewire_fd == 11 and s.streams[0]["node_id"] == 42 and s.remote_desktop
-    assert store.get() == "tok-2" and oct((tmp_path / "portal.json").stat().st_mode)[-3:] == "600"
+    assert store.get() == "tok-2"
+    if os.name == "posix":
+        assert oct((tmp_path / "portal.json").stat().st_mode)[-3:] == "600"
     assert not fake.subs                                         # every Request subscription was removed
     # second start: the saved token is passed back so the user is not asked again
     fake2 = FakePortal(restore_out="tok-3")
@@ -163,7 +166,7 @@ def test_user_declining_raises_clearly(tmp_path):
         P.PortalClient(FakePortal(code=1), P.TokenStore(tmp_path / "p.json"), timeout=1).start()
 
 
-@pytest.mark.skipif(__import__("sys").platform == "darwin", reason="Linux-only (Wayland / opendive ctl)")
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="Linux-only (Wayland / opendive ctl)")
 def test_portal_input_messages(tmp_path):
     fake = FakePortal()
     c = P.PortalClient(fake, P.TokenStore(tmp_path / "p.json"), timeout=1)
@@ -199,7 +202,7 @@ def test_global_shortcuts_bind_and_activate(tmp_path):
     assert P.accel_to_portal("<Control><Alt>t") == "CTRL+ALT+t"
 
 
-@pytest.mark.skipif(__import__("sys").platform == "darwin", reason="Linux-only (Wayland / opendive ctl)")
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="Linux-only (Wayland / opendive ctl)")
 def test_gstreamer_pipeline_and_keysyms():
     d = P.pipeline_description(11, 42)
     assert "pipewiresrc fd=11 path=42" in d and "appsink" in d and "drop=true" in d

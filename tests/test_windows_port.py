@@ -470,35 +470,43 @@ def test_one_instance_only():
 @windows_only
 @pytest.mark.skipif(os.environ.get("WINEPREFIX") is not None, reason="Wine has no UI Automation tree")
 def test_ui_automation_finds_a_button():
+    import subprocess
+
     from opendive.platforms.windows import win32 as w
     from opendive.platforms.windows.accessibility import AccessibilitySnapper
 
-    ready, tid = threading.Event(), [0]
-
-    def window():
-        tid[0] = w.kernel32.GetCurrentThreadId()
-        top = w.user32.CreateWindowExW(0x8, "Static", "OpenDive test", 0x10CF0000, 100, 100, 420, 260, None, None, None, None)
-        w.user32.CreateWindowExW(0, "Button", "Press me", 0x50000000, 60, 60, 160, 48, top, None, None, None)
-        w.bring_to_front(top)
-        ready.set()
-        msg = w.wt.MSG()
-        while w.user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            w.user32.DispatchMessageW(ctypes.byref(msg))
-    threading.Thread(target=window, daemon=True).start()
-    assert ready.wait(5)
+    # in its own process: OpenDive leaves out the windows of the process it runs in
+    child = subprocess.Popen([sys.executable, "-c", OTHER_APP], stdout=subprocess.PIPE, text=True)
     try:
-        s = AccessibilitySnapper()
-        assert s.available
+        hwnd = int(child.stdout.readline())
+        s = AccessibilitySnapper(wait_s=20)
+        assert s.available, s._worker.error
         found = []
 
         def look():
-            found[:] = [e for e in s.collect(budget_ms=2000) if "Press me" in str(getattr(e, "label", "") or getattr(e, "name", ""))]
+            found[:] = [e for e in s._elements(hwnd, 1500, 2.0) if "Press me" in e[1]]
             return bool(found)
-        assert _wait(look, 10), s.collect(budget_ms=2000)[:5]
-        e = found[0]
-        assert abs(e.w - 160) < 60 and abs(e.h - 48) < 30          # DPI scaling may enlarge it
+        assert _wait(look, 10), s._elements(hwnd, 1500, 2.0)[:5]
+        role, _, x, y, wd, ht = found[0]
+        assert abs(wd - 160) < 60 and abs(ht - 48) < 30            # DPI scaling may enlarge it
+        w.bring_to_front(hwnd)
+        if _wait(lambda: w.user32.GetForegroundWindow() == hwnd, 3):          # Windows may refuse this to a background process
+            assert any("Press me" in e.name for e in s.collect(budget_ms=2000))
     finally:
-        w.user32.PostThreadMessageW(tid[0], w.WM_QUIT, 0, 0)
+        child.kill()
+
+
+OTHER_APP = """
+import ctypes
+from opendive.platforms.windows import win32 as w
+top = w.user32.CreateWindowExW(0x8, "Static", "OpenDive test", 0x10CF0000, 100, 100, 420, 260, None, None, None, None)
+w.user32.CreateWindowExW(0, "Button", "Press me", 0x50000000, 60, 60, 160, 48, top, None, None, None)
+w.bring_to_front(top)
+print(int(top), flush=True)
+msg = w.wt.MSG()
+while w.user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+    w.user32.DispatchMessageW(ctypes.byref(msg))
+"""
 
 
 def test_home_page(monkeypatch):

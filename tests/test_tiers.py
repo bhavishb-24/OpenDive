@@ -13,6 +13,11 @@ from conftest import FakeClient, stream_events
 MAIN = "gpt-6.1-terra"
 
 
+@pytest.fixture(autouse=True)
+def openai(cfg):
+    cfg.provider = "openai"          # macOS starts with Gemini
+
+
 def say(text):
     return [{"type": "message", "content": [{"type": "output_text", "text": text}]}]
 

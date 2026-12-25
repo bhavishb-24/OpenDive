@@ -107,7 +107,7 @@ def test_copies_that_cannot_replace_themselves(tmp_path):
     app = tmp_path / "OpenDive.app"
     (app / "Contents/Resources/python").mkdir(parents=True)
     assert up.cannot_install(str(app)) == ""
-    if os.getuid():
+    if getattr(os, "getuid", int)():             # not as root, and not on Windows
         tmp_path.chmod(0o555)
         try:
             assert "account" in up.cannot_install(str(app))

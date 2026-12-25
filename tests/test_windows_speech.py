@@ -128,8 +128,8 @@ def test_the_voice_mode_of_the_right_microphone_with_a_way_back(monkeypatch, dev
 def test_the_real_library_takes_the_voice_mode():
     try:
         import sounddevice as sd
-    except (ImportError, OSError):
-        pytest.skip("no PortAudio")
+    except Exception as e:                    # not installed, or a machine without any sound (PortAudioError)
+        pytest.skip(f"no PortAudio: {e}")
     s = speech._voice_settings(sd)
     assert int(s._streaminfo.streamCategory) == sd._lib.eAudioCategoryCommunications == 3
 

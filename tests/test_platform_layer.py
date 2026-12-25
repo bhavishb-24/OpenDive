@@ -1,3 +1,5 @@
+import inspect
+
 import pytest
 
 from opendive.platforms.base import OPTIONAL
@@ -16,6 +18,11 @@ def test_linux_is_complete():
     mod = load("linux")
     assert missing(mod) == []
     assert callable(mod.make_capture_backend) and callable(mod.open_target)
+
+
+@pytest.mark.parametrize("name", ["linux", "macos", "windows"])
+def test_media_can_make_the_encoder(name):
+    inspect.signature(load(name).make_video_encoder).bind("auto", 640, 360, 10, device="")
 
 
 def test_windows_is_complete():

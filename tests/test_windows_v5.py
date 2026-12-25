@@ -24,6 +24,13 @@ on_windows = pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
 
 # ---- documents
 
+@pytest.fixture
+def temp_is_readable(monkeypatch):
+    """On Windows tmp_path is inside AppData, which OpenDive does not read."""
+    monkeypatch.setattr(desktop, "SECRET_FOLDERS", desktop.SECRET_FOLDERS - {"appdata"})
+
+
+@pytest.mark.usefixtures("temp_is_readable")
 def test_a_document_is_written_and_read_back(tmp_path):
     out = desktop.write_file("Plan: 2027?.docx", "# Title\nAnna & <Bob>\n- milk é", "Documents", home=tmp_path)
     p = tmp_path / "Documents" / "Plan 2027.docx"
@@ -35,6 +42,7 @@ def test_a_document_is_written_and_read_back(tmp_path):
     assert desktop.write_file("con.txt", "x", home=tmp_path).startswith("error")
 
 
+@pytest.mark.usefixtures("temp_is_readable")
 def test_a_spreadsheet_and_text_are_read(tmp_path):
     ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
     x = tmp_path / "a.xlsx"
@@ -52,6 +60,7 @@ def test_a_spreadsheet_and_text_are_read(tmp_path):
     assert "start=20000" in first and "more" not in desktop.read_file(str(t), 40000)
 
 
+@pytest.mark.usefixtures("temp_is_readable")
 def test_a_pdf_is_read(tmp_path):
     pypdf = pytest.importorskip("pypdf")
     p = tmp_path / "a.pdf"

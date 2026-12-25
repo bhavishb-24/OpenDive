@@ -127,7 +127,7 @@ def make_screen_track(capture, fps: int = 5, max_width: int = 1024, pointer_fn=N
                 if self.enc is not None:
                     self.enc.close()
                 self.enc = make_encoder(self.encoder_mode if self.enc_name != "software" else "software",
-                                                 w, h, self.fps, device)
+                                                 w, h, self.fps, device=device)
                 self.enc_name = self.enc.name
                 self._enc_key = (w, h)
                 self._last_kf = 0.0
